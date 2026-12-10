@@ -2,7 +2,8 @@
 import API_BASE_URL from "../../config/api";
 import React, { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import axios from "axios";
+
+import api from "../../config/axios";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
@@ -15,12 +16,13 @@ const getPdfCover = async (pdfUrl) => {
   let loadingTask;
 
   try {
-    loadingTask = pdfjsLib.getDocument({
-      url: pdfUrl,
-      rangeChunkSize: 65536,
-      disableStream: true,
-      disableAutoFetch: true,
-    });
+   loadingTask = pdfjsLib.getDocument({
+  url: pdfUrl,
+  withCredentials: true,
+  rangeChunkSize: 65536,
+  disableStream: true,
+  disableAutoFetch: true,
+});
 
     const pdfDoc = await loadingTask.promise;
     const page = await pdfDoc.getPage(1);
@@ -72,9 +74,7 @@ const ClassPage = () => {
       try {
         setLoading(true);
 
-        const res = await axios.get(
-          `${API_BASE_URL}/api/books`
-        );
+   const res = await api.get("/api/books");
 
         if (cancelled) return;
 
@@ -105,11 +105,14 @@ const ClassPage = () => {
         for (const item of filtered) {
           if (cancelled) return;
 
-          if (!item.fileUrl || item.coverImage) continue;
+         if (item.coverImage) continue;
 
-          try {
-            const cover = await getPdfCover(item.fileUrl);
+try {
+  const pdfUrl =
+    item.fileUrl ||
+    `${API_BASE_URL}/api/books/${item._id}/pdf`;
 
+  const cover = await getPdfCover(pdfUrl);
             if (cancelled) return;
 
             setCovers((prev) => ({
@@ -179,14 +182,14 @@ const ClassPage = () => {
                 {mongoBooks.map((item) => (
                   <div
                     key={item._id}
-                    onClick={() =>
-                      navigate("/agent/FlipPage", {
-                        state: {
-                          title: item.title,
-                          pdf: item.fileUrl,
-                        },
-                      })
-                    }
+                   onClick={() =>
+  navigate("/agent/FlipPage", {
+    state: {
+      book: item,
+      title: item.title,
+    },
+  })
+}
                     className="
                       bg-white
                       rounded-3xl

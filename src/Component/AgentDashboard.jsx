@@ -3,7 +3,8 @@ import React, { useState, useEffect } from "react";
 import { FaThList, FaEye, FaBook } from "react-icons/fa";
 import { MdConfirmationNumber } from "react-icons/md";
 import { useNavigate } from "react-router-dom";
-import axios from "axios";
+
+import api from "../config/axios";
 import API_BASE_URL from "../config/api";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
@@ -11,7 +12,7 @@ import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
 const AgentDashboard = () => {
- function PdfCover({ pdfUrl, title }) {
+ function PdfCover({ pdfUrl, title, bookId }) {
   const [cover, setCover] = useState("");
 
   useEffect(() => {
@@ -19,11 +20,16 @@ const AgentDashboard = () => {
     let loadingTask;
 
     const loadCover = async () => {
-      if (!pdfUrl) return;
+    const pdfSource = bookId
+  ? `${API_BASE_URL}/api/books/${bookId}/pdf`
+  : null;
+
+if (!pdfSource) return;
 
       try {
         loadingTask = pdfjsLib.getDocument({
-          url: pdfUrl,
+          url: pdfSource,
+withCredentials: true,
           rangeChunkSize: 65536,
           disableStream: true,
           disableAutoFetch: true,
@@ -96,10 +102,7 @@ const AgentDashboard = () => {
   // Tickets
   const ticketlength = async () => {
     try {
-      const res = await axios.get(
-        `${API_BASE_URL}/api/tickets/all`
-      );
-
+    const res = await api.get("/api/tickets/all");
       setlengths(res.data.tickets);
     } catch (error) {
       console.log("error in tickets length");
@@ -108,9 +111,7 @@ const AgentDashboard = () => {
 
 const getBooks = async () => {
   try {
-    const res = await axios.get(
-      `${API_BASE_URL}/api/books`
-    );
+   const res = await api.get("/api/books");
 
     if (res.data.success) {
       const sortedBooks = [...res.data.data].sort(
@@ -256,20 +257,16 @@ const getBooks = async () => {
   <div
     key={book._id}
     onClick={() =>
-      navigate("/agent/flippage", {
-        state: {
-          book: book,
-          pdf: book.fileUrl,
-          title: book.title,
-        },
-      })
+    navigate("/agent/flippage", {
+  state: {
+    book: book,
+    title: book.title,
+  },
+})
     }
     className="cursor-pointer rounded-xl overflow-hidden shadow-sm hover:shadow-xl hover:-translate-y-1 transition-all bg-white"
   >
-    <PdfCover
-      pdfUrl={book.fileUrl}
-      title={book.title}
-    />
+  <PdfCover pdfUrl={book.fileUrl} title={book.title} bookId={book._id} />
 
     <div className="p-3">
       <h3 className="font-bold text-center text-[#572C10]">

@@ -1,23 +1,31 @@
 import User from '../models/Signup.js'
 import Agent from '../models/Agent.js'
 import bcrypt from 'bcryptjs'
- //sign-------------------------------------------------------------------------------------------   
+import jwt from "jsonwebtoken";
+ //sign-------------------------------------------------------------------------------------------
 
 //login---------------------------------------------------------------------------------
+
 export const login = async (req, res) => {
-  console.log("Login Hit");
-   console.log(req.body);
   try {
     const { username, password } = req.body;
 
     if (!username || !password) {
       return res.status(400).json({
+        success: false,
         message: "All fields required",
       });
     }
-   /*Agent----*/
-   console.log("Checking Agent...");
-     const agent = await Agent.findOne({
+
+    if (!process.env.JWT_SECRET) {
+      return res.status(500).json({
+        success: false,
+        message: "Authentication configuration error",
+      });
+    }
+
+    // Agent Login
+    const agent = await Agent.findOne({
       email: username,
     });
 
@@ -29,27 +37,54 @@ export const login = async (req, res) => {
 
       if (!isAgentMatch) {
         return res.status(401).json({
+          success: false,
           message: "Invalid Password",
         });
       }
+
+      if (agent.status === "Deactivated") {
+        return res.status(403).json({
+          success: false,
+          message: "Account is deactivated",
+        });
+      }
+
       agent.lastLogin = new Date();
       await agent.save();
-       if (agent.status === "Deactivated") {
-       return res.status(403).json({
-       success: false,
-       message: "Account is deactivated",
-      });
-}
+
+      const token = jwt.sign(
+        {
+          id: agent._id.toString(),
+          role: "agent",
+          email: agent.email,
+        },
+        process.env.JWT_SECRET
+      );
+
+      res.cookie("flipbook_token", token, {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite:
+    process.env.NODE_ENV === "production"
+      ? "none"
+      : "lax",
+  path: "/",
+});
+
       return res.status(200).json({
         success: true,
         role: "agent",
+
         message: "Agent Login Successful",
       });
     }
+
+    // Admin Login
     const user = await User.findOne({ username });
 
     if (!user) {
       return res.status(404).json({
+        success: false,
         message: "User not found",
       });
     }
@@ -61,26 +96,49 @@ export const login = async (req, res) => {
 
     if (!isMatch) {
       return res.status(401).json({
+        success: false,
         message: "Invalid Password",
       });
     }
 
-   res.status(200).json({
-  success: true,
-  role: user.role,
-  message: "Login Successful",
-  user: {
-    id: user._id,
-    username: user.username,
-  },
+    const token = jwt.sign(
+      {
+        id: user._id.toString(),
+        username: user.username,
+        role: user.role,
+      },
+      process.env.JWT_SECRET
+    );
+res.cookie("flipbook_token", token, {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite:
+    process.env.NODE_ENV === "production"
+      ? "none"
+      : "lax",
+  path: "/",
 });
+    return res.status(200).json({
+      success: true,
+      role: user.role,
+
+      message: "Login Successful",
+      user: {
+        id: user._id,
+        username: user.username,
+      },
+    });
 
   } catch (error) {
-    res.status(500).json({
-      message: error.message,
+    console.error("Login error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Login failed",
     });
   }
 };
+
 /*agentlogin------------------------------------------------------------------*/
 export const agentsignup = async (req, res) => {
   try {
@@ -110,7 +168,7 @@ export const agentsignup = async (req, res) => {
         message: "Agent already exists",
       });
     }
-    
+
     const hashedPassword =
       await bcrypt.hash(password, 10);
 

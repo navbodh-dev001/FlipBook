@@ -9,6 +9,11 @@ import bookRoutes from "./routes/bookRoutes.js";
 import ticketRoutes from "./routes/ticketRoutes.js";
 import visitRoutes from "./routes/visitRoutes.js";
 import categoryRoutes from "./routes/CategoryRoutes.js";
+import cookieParser from "cookie-parser";
+import {
+  protect,
+  authorizeRoles,
+} from "./middleware/authMiddleware.js";
 
 // =====================================================
 // AGENT CONTROLLER
@@ -35,6 +40,7 @@ const allowedOrigins = [
   "http://localhost:5174",
   "http://localhost:4173",
   "https://flip-book-gxli.vercel.app",
+  "https://flip-book-ruddy.vercel.app",
 ];
 
 app.use(
@@ -70,10 +76,16 @@ app.use(
       "OPTIONS",
     ],
 
-    allowedHeaders: [
-      "Content-Type",
-      "Authorization",
-    ],
+   allowedHeaders: [
+  "Content-Type",
+  "Authorization",
+  "Range",
+],
+exposedHeaders: [
+  "Accept-Ranges",
+  "Content-Length",
+  "Content-Range",
+],
   })
 );
 
@@ -83,7 +95,7 @@ app.use(
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
-
+app.use(cookieParser());
 // =====================================================
 // SERVE UPLOADED FILES
 // =====================================================
@@ -121,15 +133,37 @@ app.use("/api/categories", categoryRoutes);
 // AGENT ROUTES
 // =====================================================
 
-app.post("/api/agentsignup", agentsignup);
+// AGENT ROUTES
+
+app.post(
+  "/api/agentsignup",
+  protect,
+  authorizeRoles("admin"),
+  agentsignup
+);
 
 app.post("/api/agentlogin", login);
 
-app.get("/api/agents", getAgents);
+app.get(
+  "/api/agents",
+  protect,
+  authorizeRoles("admin"),
+  getAgents
+);
 
-app.put("/api/agents/:id", agentupdate);
+app.put(
+  "/api/agents/:id",
+  protect,
+  authorizeRoles("admin"),
+  agentupdate
+);
 
-app.delete("/api/agents/:id", deleteAgent);
+app.delete(
+  "/api/agents/:id",
+  protect,
+  authorizeRoles("admin"),
+  deleteAgent
+);
 
 // =====================================================
 // TEST ROUTE

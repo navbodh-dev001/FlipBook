@@ -10,23 +10,39 @@ import useApiLoader from "../../hook/useApiLoader";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
  const API = `${API_BASE_URL}/api/books`;
- function PdfCover({ pdfUrl, title }) {
+
+function PdfCover({ pdfUrl, bookId, title }) {
   const [cover, setCover] = useState("");
 
   useEffect(() => {
-      console.log("PDF URL =", pdfUrl);
+    let loadingTask;
+    let cancelled = false;
+
     const loadCover = async () => {
       try {
-        const pdf = await pdfjsLib.getDocument(pdfUrl).promise;
+       const finalPdfUrl = bookId
+  ? `${API_BASE_URL}/api/books/${bookId}/pdf`
+  : null;
+
+if (!finalPdfUrl) return;
+
+        loadingTask = pdfjsLib.getDocument({
+          url: finalPdfUrl,
+          withCredentials: true,
+          rangeChunkSize: 65536,
+          disableStream: true,
+          disableAutoFetch: true,
+        });
+
+        const pdf = await loadingTask.promise;
+
+        if (cancelled) return;
 
         const page = await pdf.getPage(1);
 
-        const viewport = page.getViewport({
-          scale: 0.5,
-        });
+        const viewport = page.getViewport({ scale: 0.5 });
 
         const canvas = document.createElement("canvas");
-
         const ctx = canvas.getContext("2d");
 
         canvas.width = viewport.width;
@@ -37,16 +53,36 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
           viewport,
         }).promise;
 
-        setCover(canvas.toDataURL("image/jpeg"));
+        if (!cancelled) {
+          setCover(canvas.toDataURL("image/jpeg", 0.75));
+        }
+
+        canvas.width = 0;
+        canvas.height = 0;
+        page.cleanup();
       } catch (err) {
-        console.log(err);
+        if (!cancelled) {
+          console.error("Cover generation error:", err);
+        }
+      } finally {
+        if (loadingTask) {
+          await loadingTask.destroy();
+        }
       }
     };
 
-    if (pdfUrl) {
+    if (bookId) {
       loadCover();
     }
-  }, [pdfUrl]);
+
+    return () => {
+      cancelled = true;
+
+      if (loadingTask) {
+        loadingTask.destroy();
+      }
+    };
+  }, [pdfUrl, bookId]);
 
   return (
     <img
@@ -56,6 +92,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
     />
   );
 }
+
 const Books = () => {
   const navigate = useNavigate();
       const { loading, execute } = useApiLoader();
@@ -77,7 +114,7 @@ const subjects = [...new Set(books.map((b) => b.subject).filter(Boolean))];
   const [subject, setSubject] = useState("");
   const [search, setSearch] = useState("");
 const [editBook, setEditBook] = useState(null);
-const [newImage, setNewImage] = useState(null);
+const [newPdf, setNewPdf] = useState(null);
   const getBookClasses = (book) => {
     if (Array.isArray(book.classNames) && book.classNames.length > 0) {
       return book.classNames;
@@ -93,6 +130,7 @@ const [newImage, setNewImage] = useState(null);
     return [];
   };
 
+
 const handleUpdate = async () => {
   if (!editBook?._id) return;
 
@@ -102,21 +140,21 @@ const handleUpdate = async () => {
     formData.append("title", editBook.title);
     formData.append("description", editBook.description);
     formData.append("category", editBook.category);
-
     formData.append("className", editBook.className);
     formData.append("subject", editBook.subject);
     formData.append("type", editBook.type);
 
-    if (newImage) {
-      formData.append("img", newImage);
+    if (newPdf) {
+      formData.append("file", newPdf);
     }
 
     const res = await execute(() =>
-fetch(`${API}/${editBook._id}`, {
-  method: "PUT",
-  body: formData,
-})
-);
+      fetch(`${API}/${editBook._id}`, {
+        method: "PUT",
+        credentials: "include",
+        body: formData,
+      })
+    );
 
     const data = await res.json();
 
@@ -129,7 +167,7 @@ fetch(`${API}/${editBook._id}`, {
       setFilteredBooks(updated);
 
       setEditBook(null);
-      setNewImage(null);
+      setNewPdf(null);
 
       alert("Book updated successfully");
     }
@@ -137,14 +175,18 @@ fetch(`${API}/${editBook._id}`, {
     console.log(error);
   }
 };
+
+
+
 const handleDelete = async (id) => {
   try {
     console.log("Deleting ID:", id);
 
     const res = await execute(() =>
   fetch(`${API}/${id}`, {
-    method: "DELETE",
-  })
+  method: "DELETE",
+  credentials: "include",
+})
 );
     const text = await res.text();
     console.log("RAW RESPONSE:", text);
@@ -176,7 +218,9 @@ useEffect(() => {
   const fetchBooks = async () => {
     try {
       const res = await execute(() =>
-        fetch(`${API_BASE_URL}/api/books`)
+        fetch(`${API_BASE_URL}/api/books`, {
+  credentials: "include",
+})
       );
 
       const data = await res.json();
@@ -418,10 +462,12 @@ useEffect(() => {
 
             <div className="group-hover:scale-110 transition duration-700">
 
-              <PdfCover
-                pdfUrl={book.fileUrl}
-                title={book.title}
-              />
+<PdfCover
+  key={`${book._id}-${book.updatedAt || ""}`}
+  pdfUrl={book.fileUrl}
+  bookId={book._id}
+  title={book.title}
+/>
 
             </div>
 
@@ -608,9 +654,15 @@ useEffect(() => {
             <h2 className="text-xl font-bold text-white">Edit Book</h2>
           </div>
 
-          <button onClick={() => setEditBook(null)} className="text-white text-xl">
-            <FaTimes />
-          </button>
+         <button
+  onClick={() => {
+    setEditBook(null);
+    setNewPdf(null);
+  }}
+  className="text-white text-xl"
+>
+  <FaTimes />
+</button>
 
         </div>
 
@@ -644,11 +696,11 @@ useEffect(() => {
           />
 
           <input
-            type="file"
-            onChange={(e) => setNewImage(e.target.files[0])}
-            className="w-full border border-dashed p-3 rounded-xl"
-          />
-
+  type="file"
+  accept="application/pdf"
+  onChange={(e) => setNewPdf(e.target.files[0] || null)}
+  className="w-full border border-dashed p-3 rounded-xl"
+/>
           {/* ACTIONS */}
           <div className="flex gap-3 pt-2">
 
@@ -661,7 +713,10 @@ useEffect(() => {
             </button>
 
             <button
-              onClick={() => setEditBook(null)}
+              onClick={() => {
+  setEditBook(null);
+  setNewPdf(null);
+}}
               className="flex-1 bg-red-500 hover:bg-red-600 text-white py-3 rounded-xl font-semibold flex items-center justify-center gap-2"
             >
               <FaTimes />

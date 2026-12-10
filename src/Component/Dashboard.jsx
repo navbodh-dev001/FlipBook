@@ -1,4 +1,4 @@
-import API_BASE_URL from "../config/api";
+
 import React, { useActionState, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom';
 import { FaThList, FaUserTie } from "react-icons/fa";
@@ -6,19 +6,33 @@ import { FaEye } from "react-icons/fa";
 import { FiEye, FiEyeOff } from "react-icons/fi";
 import {FaBook,} from 'react-icons/fa';
 import { FiSearch } from "react-icons/fi";
-import axios from 'axios';
+import API_BASE_URL from "../config/api";
+import api from "../config/axios";
 import useApiLoader from "../hook/useApiLoader";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
-function PdfCover({ pdfUrl, title }) {
+function PdfCover({ pdfUrl, title, bookId }) {
+
   const [cover, setCover] = useState("");
 
   useEffect(() => {
     const loadCover = async () => {
       try {
-        const pdf = await pdfjsLib.getDocument(pdfUrl).promise;
+    const pdfSource = bookId
+  ? `${API_BASE_URL}/api/books/${bookId}/pdf`
+  : null;
+
+if (!pdfSource) return;
+
+const pdf = await pdfjsLib.getDocument({
+  url: pdfSource,
+  withCredentials: true,
+  rangeChunkSize: 65536,
+  disableStream: true,
+  disableAutoFetch: true,
+}).promise;
         const page = await pdf.getPage(1);
 
         const viewport = page.getViewport({ scale: 0.8 });
@@ -39,10 +53,9 @@ function PdfCover({ pdfUrl, title }) {
         console.log(err);
       }
     };
-
-    if (pdfUrl) {
-      loadCover();
-    }
+if (bookId) {
+  loadCover();
+}
   }, [pdfUrl]);
 
   return (
@@ -74,9 +87,9 @@ useEffect(() => {
 
 const fetchAgents = async () => {
   try {
-   const response = await agentLoader.execute(() =>
-      axios.get(`${API_BASE_URL}/api/books/agents`)
-    );
+  const response = await agentLoader.execute(() =>
+  api.get("/api/books/agents")
+);
 
     setAgents(response.data.agents);
 
@@ -91,7 +104,7 @@ useEffect(()=>{
 const fetchTicket=async ()=>{
   try{
     const res = await ticketLoader.execute(() =>
-      axios.get(`${API_BASE_URL}/api/tickets/all`)
+      api.get("/api/tickets/all")
     );
 
     setTicketdata(res.data.tickets)
@@ -141,11 +154,7 @@ const updateagentchanges = async (id) => {
   try {
     setSaveLoading(true);
 
-    await axios.put(
-      `${API_BASE_URL}/api/books/agents/${id}`,
-      payload
-    );
-
+ await api.put(`/api/books/agents/${id}`, payload);
     setagenteditpop(false);
   } catch (error) {
     console.log(error);
@@ -155,7 +164,7 @@ const updateagentchanges = async (id) => {
 };
 const deleteAgent = async (id) => {
   try {
-    await axios.delete(`${API_BASE_URL}/api/books/agents/${id}`);
+    await api.delete(`/api/books/agents/${id}`);
 
     // UI update without refresh
     setAgents((prev) => prev.filter((a) => a._id !== id));
@@ -174,9 +183,7 @@ const deleteAgent = async (id) => {
 );
 const fetchBooks = async () => {
   try {
-    const res = await axios.get(
-      `${API_BASE_URL}/api/books`
-    );
+   const res = await api.get("/api/books");
 
     if (res.data.success) {
 
@@ -322,7 +329,7 @@ const fetchBooks = async () => {
 
   {books
     .slice() // avoid mutation
-    
+
     .slice(0, 5)
     .map((book) => (
 
@@ -350,9 +357,11 @@ const fetchBooks = async () => {
             group-hover:-translate-y-1
           "
         >
-<PdfCover
+
+          <PdfCover
   pdfUrl={book.fileUrl}
   title={book.title}
+  bookId={book._id}
 />
 
           {/* Subject Badge */}

@@ -8,7 +8,7 @@ import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
 // ===================== PDF COVER =====================
-function PdfCover({ pdfUrl, title }) {
+function PdfCover({ bookId, title }) {
   const [cover, setCover] = useState("");
 
   useEffect(() => {
@@ -18,7 +18,19 @@ function PdfCover({ pdfUrl, title }) {
       try {
         setCover("");
 
-        const pdf = await pdfjsLib.getDocument(pdfUrl).promise;
+        const pdfUrl = bookId
+  ? `${API_BASE_URL}/api/books/${bookId}/pdf`
+  : null;
+
+if (!pdfUrl) return;
+
+const pdf = await pdfjsLib.getDocument({
+  url: pdfUrl,
+  withCredentials: true,
+  rangeChunkSize: 65536,
+  disableStream: true,
+  disableAutoFetch: true,
+}).promise;
         const page = await pdf.getPage(1);
 
         const viewport = page.getViewport({ scale: 0.5 });
@@ -39,12 +51,12 @@ function PdfCover({ pdfUrl, title }) {
       }
     };
 
-    if (pdfUrl) loadCover();
+    if (bookId) loadCover();
 
     return () => {
       isMounted = false;
     };
-  }, [pdfUrl]);
+  }, [bookId]);
 
   return (
     <img
@@ -240,7 +252,7 @@ const Books = () => {
 
                 {/* COVER */}
                 <div className="h-64">
-                  <PdfCover pdfUrl={book.fileUrl} title={book.title} />
+                  <PdfCover bookId={book._id} title={book.title} />
                 </div>
 
                 {/* INFO */}

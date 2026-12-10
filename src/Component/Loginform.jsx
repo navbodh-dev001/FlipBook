@@ -5,7 +5,7 @@ import { FaUser, FaLock, FaFacebook } from "react-icons/fa";
 import { FiEye, FiEyeOff } from "react-icons/fi";
 import { FcGoogle } from "react-icons/fc";
 import bgimg from "../assets/imges/bgimg.PNG";
-import axios from "axios"
+import api from "../config/axios";
 import useApiLoader from "../hook/useApiLoader";
 export default function Login() {
   const navigate = useNavigate();
@@ -54,17 +54,15 @@ export default function Login() {
   setError("");
 
   try {
-    const response = await execute(() => axios.post(
-      `${API_BASE_URL}/api/books/login`,
-      {
-        username: data.username,
-        password: data.password,
-      }) 
-    );
+const response = await execute(() =>
+  api.post("/api/books/login", {
+    username: data.username,
+    password: data.password,
+  })
+);
 
-    console.log("Login Response:", response.data);
-   
-   if (response.data.success) {
+
+  if (response.data.success) {
   const userName = data.username.split("@")[0].trim();
   localStorage.setItem("agentName", userName);
   localStorage.setItem("isLoggedIn", "true");
@@ -77,10 +75,10 @@ export default function Login() {
       "adminViews",
       adminViews + 1
     );
-    navigate("/Dashboard", { 
+    navigate("/Dashboard", {
       replace: true,
     });
-  } 
+  }
   else if (response.data.role === "agent") {
      const agentViews =
       Number(localStorage.getItem("viewsagent")) || 0;

@@ -1,7 +1,8 @@
 import API_BASE_URL from "../../config/api";
 import React, { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import axios from "axios";
+
+import api from "../../config/axios";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
@@ -12,7 +13,10 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 // =====================
 const getPdfCover = async (pdfUrl) => {
   try {
-    const pdf = await pdfjsLib.getDocument(pdfUrl).promise;
+    const pdf = await pdfjsLib.getDocument({
+  url: pdfUrl,
+  withCredentials: true,
+}).promise;
     const page = await pdf.getPage(1);
 
     const viewport = page.getViewport({ scale: 0.7 });
@@ -53,7 +57,7 @@ useEffect(() => {
     try {
       setLoading(true);
 
-      const res = await axios.get(`${API_BASE_URL}/api/books`);
+      const res = await api.get("/api/books");
 
       const filtered = res.data.data.filter(
         (item) =>
@@ -79,16 +83,18 @@ useEffect(() => {
           continue;
         }
 
-        if (book.fileUrl) {
-          const cover = await getPdfCover(book.fileUrl);
+       const pdfUrl =
+  book.fileUrl ||
+  `${API_BASE_URL}/api/books/${book._id}/pdf`;
 
-          if (cancelled) return;
+const cover = await getPdfCover(pdfUrl);
 
-          setCovers((prev) => ({
-            ...prev,
-            [book._id]: cover,
-          }));
-        }
+if (cancelled) return;
+
+setCovers((prev) => ({
+  ...prev,
+  [book._id]: cover,
+}));
       }
 
     } catch (error) {

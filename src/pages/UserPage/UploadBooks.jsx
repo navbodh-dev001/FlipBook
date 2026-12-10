@@ -65,10 +65,13 @@ const [subject, setSubject] = useState("");
       formData.append("type", type);
 
   const res = await execute(() =>
-      axios.post(
-        `${API_BASE_URL}/api/books/upload`,
-        formData
-      )
+     axios.post(
+  `${API_BASE_URL}/api/books/upload`,
+  formData,
+  {
+    withCredentials: true,
+  }
+)
     );
 
     

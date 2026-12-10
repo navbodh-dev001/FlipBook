@@ -2,25 +2,32 @@ import React, { useEffect, useState, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import HTMLFlipBook from "react-pageflip";
 import * as pdfjsLib from "pdfjs-dist";
-import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import useApiLoader from "../../hook/useApiLoader";
+import PdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?worker";
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
+import API_BASE_URL from "../../config/api";
+pdfjsLib.GlobalWorkerOptions.workerPort = new PdfWorker();
 
 function FlipPage() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { loading, execute } = useApiLoader();
+
 
 const selectedBook = location.state?.book;
-const pdf = selectedBook?.fileUrl;
+
+const pdf = selectedBook?._id
+  ? `${API_BASE_URL}/api/books/${selectedBook._id}/pdf`
+  : null;
 
   const [pages, setPages] = useState([]);
   const [currentPage, setCurrentPage] = useState(0);
 const [totalPageCount, setTotalPageCount] = useState(0);
+const [pdfLoading, setPdfLoading] = useState(true);
+const [error, setError] = useState("");
   const bookRef = useRef(null);
   const containerRef = useRef(null);
   const flipSoundRef = useRef(null);
+  const pdfTaskRef = useRef(null);
+const cancelledRef = useRef(false);
 
   const [zoom, setZoom] = useState(1);
 
@@ -36,9 +43,11 @@ const [totalPageCount, setTotalPageCount] = useState(0);
     const handleWheel = (e) => {
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        setZoom((z) =>
-          e.deltaY < 0 ? Math.min(z + 0.1, 2.5) : Math.max(z - 0.1, 0.6)
-        );
+       setZoom((z) =>
+  e.deltaY < 0
+    ? Math.min(z + 0.1, 2)
+    : Math.max(z - 0.1, 0.8)
+);
       }
     };
 
@@ -60,10 +69,10 @@ const [totalPageCount, setTotalPageCount] = useState(0);
         const diff = newDistance - lastDistance;
 
         if (Math.abs(diff) > 5) {
-          setZoom((z) => {
-            const next = diff > 0 ? z + 0.03 : z - 0.03;
-            return Math.min(2.5, Math.max(0.6, next));
-          });
+        setZoom((z) => {
+  const next = diff > 0 ? z + 0.03 : z - 0.03;
+  return Math.min(2, Math.max(0.8, next));
+});
 
           lastDistance = newDistance;
         }
@@ -93,43 +102,77 @@ const [totalPageCount, setTotalPageCount] = useState(0);
   // LOAD PDF
   // =========================
   useEffect(() => {
-    flipSoundRef.current = new Audio("/oxidvideos-page-flip-1-178322.mp3");
-    flipSoundRef.current.volume = 0.6;
+  cancelledRef.current = false;
 
-    if (pdf) loadPDF();
+  flipSoundRef.current = new Audio(
+    "/oxidvideos-page-flip-1-178322.mp3"
+  );
+  flipSoundRef.current.volume = 0.6;
 
-    return () => {
-      flipSoundRef.current?.pause();
-    };
-  }, [pdf]);
+  if (pdf) {
+    loadPDF();
+  }
 
-   const renderPDFPage = async (pdfDoc, pageNumber) => {
-    const page = await pdfDoc.getPage(pageNumber);
-    const viewport = page.getViewport({ scale: 1.2 });
+return () => {
+  cancelledRef.current = true;
 
-    const canvas = document.createElement("canvas");
-    const context = canvas.getContext("2d");
+  const task = pdfTaskRef.current;
+  pdfTaskRef.current = null;
 
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
+  if (task) {
+    task.destroy().catch((err) => {
+      console.warn("PDF cleanup:", err);
+    });
+  }
 
-    await page.render({
-      canvasContext: context,
-      viewport,
-    }).promise;
+  flipSoundRef.current?.pause();
+};
+}, [pdf]);
 
-    return canvas.toDataURL("image/webp", 0.9);
-  };
+const renderPDFPage = async (pdfDoc, pageNumber) => {
+  const page = await pdfDoc.getPage(pageNumber);
+  const viewport = page.getViewport({ scale: 1.1 });
 
- 
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d");
+
+  canvas.width = viewport.width;
+  canvas.height = viewport.height;
+
+  await page.render({
+    canvasContext: context,
+    viewport,
+  }).promise;
+
+  const image = canvas.toDataURL("image/webp", 0.82);
+
+  canvas.width = 0;
+  canvas.height = 0;
+  page.cleanup();
+
+  return image;
+};
+
+
 const loadPDF = async () => {
-  let pdfDoc;
-
   try {
-    pdfDoc = await pdfjsLib.getDocument({
+    setPdfLoading(true);
+    setError("");
+    setPages([]);
+
+    const loadingTask = pdfjsLib.getDocument({
       url: pdf,
+      withCredentials: true,
       rangeChunkSize: 65536,
-    }).promise;
+      disableStream: true,
+      disableAutoFetch: true,
+    });
+
+    pdfTaskRef.current = loadingTask;
+
+    const pdfDoc = await loadingTask.promise;
+
+    if (cancelledRef.current) return;
 
     const total = Math.min(pdfDoc.numPages, 30);
 
@@ -137,12 +180,13 @@ const loadPDF = async () => {
       throw new Error("PDF must have at least 2 pages");
     }
 
-    // Immediately create all page placeholders
     setTotalPageCount(total);
     setPages(Array(total).fill(null));
 
-    // Render first page immediately
+    // First page render
     const firstPage = await renderPDFPage(pdfDoc, 1);
+
+    if (cancelledRef.current) return;
 
     setPages((prev) => {
       const updated = [...prev];
@@ -150,20 +194,32 @@ const loadPDF = async () => {
       return updated;
     });
 
-    // Render remaining pages in background
+    setPdfLoading(false);
+
+    // Remaining pages in background
     for (let i = 2; i <= total; i++) {
-      const pageImage = await renderPDFPage(pdfDoc, i);
+      if (cancelledRef.current) return;
 
-      setPages((prev) => {
-        const updated = [...prev];
-        updated[i - 1] = pageImage;
-        return updated;
-      });
+      try {
+        const pageImage = await renderPDFPage(pdfDoc, i);
+
+        if (cancelledRef.current) return;
+
+        setPages((prev) => {
+          const updated = [...prev];
+          updated[i - 1] = pageImage;
+          return updated;
+        });
+      } catch (pageError) {
+        console.error(`Page ${i} error:`, pageError);
+      }
     }
-
   } catch (err) {
+    if (cancelledRef.current) return;
+
     console.error("PDF Loading Error:", err);
-    alert("Unable to load PDF: " + err.message);
+    setError(err.message || "Unable to load PDF");
+    setPdfLoading(false);
   }
 };
 
@@ -196,16 +252,16 @@ const loadPDF = async () => {
     }
   };
 
-  const zoomIn = () => setZoom((z) => Math.min(z + 0.2, 2.5));
-  const zoomOut = () => setZoom((z) => Math.max(z - 0.2, 0.6));
-  const resetZoom = () => setZoom(1);
+const zoomIn = () => setZoom((z) => Math.min(z + 0.1, 2));
+const zoomOut = () => setZoom((z) => Math.max(z - 0.1, 0.8));
+const resetZoom = () => setZoom(1);
 
   return (
     <div
       ref={containerRef}
       className="lg:h-[82.5vh] sm:h-[75vh] h-[75vh] flex flex-col lg:ml-[30px] rounded-xl overflow-hidden bg-gradient-to-br from-[#fff7f0] via-[#fffaf5] to-[#f7efe7]"
     >
-    {loading ? (
+ {pdfLoading && (
   <div className="flex justify-center lg:mt-[12%] sm:mt-[43%] mt-[37%] py-20">
     <div className="flex items-center gap-3 bg-white px-6 py-3 rounded-full shadow-md">
       <div className="w-5 h-5 border-2 border-[#572C10]/20 border-t-[#572C10] rounded-full animate-spin"></div>
@@ -214,7 +270,15 @@ const loadPDF = async () => {
       </span>
     </div>
   </div>
-) : (
+)}
+
+{error && (
+  <div className="flex justify-center items-center flex-1 text-red-600">
+    {error}
+  </div>
+)}
+
+{!pdfLoading && !error && (
   <>
           {pages.length > 0 && (
             <div className="px-4 sm:px-6 pt-3">

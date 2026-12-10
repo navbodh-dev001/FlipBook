@@ -1,31 +1,141 @@
 import Book from "../models/Book.js";
+import s3 from "../config/s3.js";
+
+import {
+  GetObjectCommand,
+  PutObjectCommand,
+    DeleteObjectCommand,
+} from "@aws-sdk/client-s3";
+
+import { randomUUID } from "crypto";
+
+const BUCKET_NAME = "flipbook-storage-067510703871-ap-south-1-an";
+
+// Generate temporary PDF URL for private S3 files
 
 // =========================
 // GET ALL BOOKS
 // =========================
+
 export const getBooks = async (req, res) => {
   try {
     const books = await Book.find();
 
+    const formattedBooks = books.map((book) => {
+      const data = book.toObject();
+
+      // Do not expose S3 object keys in frontend
+      if (data.fileUrl?.startsWith("flipbook/")) {
+        data.fileUrl = "";
+      }
+
+      return data;
+    });
+
     res.status(200).json({
       success: true,
-      data: books,
+      data: formattedBooks,
     });
+
   } catch (err) {
-    console.error("GET BOOKS ERROR:", err);
+    console.error("GET BOOKS ERROR:", err.message);
 
     res.status(500).json({
       success: false,
-      message: err.message,
+      message: "Unable to fetch books",
     });
   }
 };
 
+
+
 // =========================
-// CREATE BOOK
-// PDF + IMAGE
+// STREAM PDF FROM AWS S3
 // =========================
+export const streamBookPdf = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const book = await Book.findById(id);
+
+    if (!book) {
+      return res.status(404).json({
+        success: false,
+        message: "Book not found",
+      });
+    }
+
+    const fileUrl = book.fileUrl;
+
+    if (!fileUrl || !fileUrl.startsWith("flipbook/")) {
+      return res.status(404).json({
+        success: false,
+        message: "S3 PDF not found",
+      });
+    }
+
+    const command = new GetObjectCommand({
+      Bucket: BUCKET_NAME,
+      Key: fileUrl,
+      ...(req.headers.range
+        ? { Range: req.headers.range }
+        : {}),
+    });
+
+    const s3Response = await s3.send(command);
+
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader("Content-Disposition", "inline");
+
+    if (s3Response.ContentLength !== undefined) {
+      res.setHeader("Content-Length", s3Response.ContentLength);
+    }
+
+    if (s3Response.ContentRange) {
+      res.setHeader("Content-Range", s3Response.ContentRange);
+    }
+
+    res.status(s3Response.ContentRange ? 206 : 200);
+
+  s3Response.Body.on("error", (error) => {
+  console.error("S3 STREAM ERROR:", error);
+
+  if (!res.headersSent) {
+    res.status(500).end("Unable to stream PDF");
+  } else {
+    res.destroy(error);
+  }
+});
+
+s3Response.Body.pipe(res);
+
+res.on("close", () => {
+  if (!res.writableEnded) {
+    s3Response.Body.destroy();
+  }
+});
+
+  } catch (err) {
+    console.error("PDF STREAM ERROR:", err);
+
+    if (!res.headersSent) {
+      res.status(500).json({
+        success: false,
+        message: "Unable to stream PDF",
+      });
+    }
+  }
+};
+
+
+// =========================
+// CREATE BOOK - UPLOAD PDF TO S3
+// =========================
+
 export const uploadBooks = async (req, res) => {
+  let uploadedKey = "";
+
   try {
     const {
       title,
@@ -36,33 +146,34 @@ export const uploadBooks = async (req, res) => {
       type,
     } = req.body;
 
-    let pdfUrl = "";
-    let imageUrl = "";
+    const pdfFile = req.files?.file?.[0];
 
-    // =========================
-    // PDF
-    // =========================
-    if (req.files?.file?.[0]) {
-      const filename = req.files.file[0].filename;
-
-      pdfUrl = `${req.protocol}://${req.get("host")}/uploads/${filename}`;
+    if (!pdfFile) {
+      return res.status(400).json({
+        success: false,
+        message: "Please upload a PDF file",
+      });
     }
 
-    // =========================
-    // IMAGE
-    // =========================
-    if (req.files?.img?.[0]) {
-      const filename = req.files.img[0].filename;
+    // Unique S3 object key
+    const safeFileName = pdfFile.originalname.replace(
+      /[^a-zA-Z0-9._-]/g,
+      "-"
+    );
 
-      imageUrl = `${req.protocol}://${req.get("host")}/uploads/${filename}`;
-    }
+    uploadedKey = `flipbook/${Date.now()}-${randomUUID()}-${safeFileName}`;
 
-    console.log("PDF URL:", pdfUrl);
-    console.log("IMAGE URL:", imageUrl);
+    // Upload PDF to private S3 bucket
+    await s3.send(
+      new PutObjectCommand({
+        Bucket: BUCKET_NAME,
+        Key: uploadedKey,
+        Body: pdfFile.buffer,
+        ContentType: "application/pdf",
+      })
+    );
 
-    // =========================
-    // CREATE BOOK
-    // =========================
+    // Save S3 object key in MongoDB
     const newBook = new Book({
       title,
       description,
@@ -70,34 +181,72 @@ export const uploadBooks = async (req, res) => {
       className,
       subject,
       type,
-      fileUrl: pdfUrl,
-      img: imageUrl,
+      fileUrl: uploadedKey,
+      img: "",
     });
+const saved = await newBook.save();
 
-    const saved = await newBook.save();
+// Hide S3 object key from frontend response
+const responseBook = saved.toObject();
 
-    res.status(201).json({
-      success: true,
-      message: "Book uploaded successfully",
-      data: saved,
-    });
+if (responseBook.fileUrl?.startsWith("flipbook/")) {
+  responseBook.fileUrl = "";
+}
+
+return res.status(201).json({
+  success: true,
+  message: "Book uploaded successfully",
+  data: responseBook,
+});
 
   } catch (err) {
     console.error("UPLOAD BOOK ERROR:", err);
 
+    // Remove uploaded S3 object if database save fails
+    if (uploadedKey) {
+      try {
+
+        await s3.send(
+          new DeleteObjectCommand({
+            Bucket: BUCKET_NAME,
+            Key: uploadedKey,
+          })
+        );
+      } catch (deleteError) {
+        console.error("S3 CLEANUP ERROR:", deleteError);
+      }
+    }
+
     res.status(500).json({
       success: false,
-      message: err.message,
+      message: "Unable to upload book",
     });
   }
 };
+
 
 // =========================
 // UPDATE BOOK
 // =========================
 export const updateBooks = async (req, res) => {
+
+  let newUploadedKey = "";
+  let databaseUpdated = false;
+
   try {
     const { id } = req.params;
+
+    // Check existing book
+    const existingBook = await Book.findById(id);
+
+    if (!existingBook) {
+      return res.status(404).json({
+        success: false,
+        message: "Book not found",
+      });
+    }
+
+    const oldFileUrl = existingBook.fileUrl;
 
     const updateData = {
       title: req.body.title,
@@ -108,72 +257,124 @@ export const updateBooks = async (req, res) => {
       type: req.body.type,
     };
 
-    // =========================
-    // UPDATE IMAGE
-    // =========================
-    if (req.files?.img?.[0]) {
-      const filename = req.files.img[0].filename;
+    // Upload new PDF only if selected
+    const pdfFile = req.files?.file?.[0];
 
-      updateData.img =
-        `${req.protocol}://${req.get("host")}/uploads/${filename}`;
+    if (pdfFile) {
+      const safeFileName = pdfFile.originalname.replace(
+        /[^a-zA-Z0-9._-]/g,
+        "-"
+      );
+
+      newUploadedKey =
+        `flipbook/${Date.now()}-${randomUUID()}-${safeFileName}`;
+
+      await s3.send(
+        new PutObjectCommand({
+          Bucket: BUCKET_NAME,
+          Key: newUploadedKey,
+          Body: pdfFile.buffer,
+          ContentType: "application/pdf",
+        })
+      );
+
+      updateData.fileUrl = newUploadedKey;
     }
 
-    // =========================
-    // UPDATE PDF
-    // =========================
-    if (req.files?.file?.[0]) {
-      const filename = req.files.file[0].filename;
-
-      updateData.fileUrl =
-        `${req.protocol}://${req.get("host")}/uploads/${filename}`;
-    }
-
+    // Save changes in MongoDB
     const updated = await Book.findByIdAndUpdate(
       id,
       updateData,
       {
         new: true,
+        runValidators: true,
       }
     );
 
     if (!updated) {
-      return res.status(404).json({
-        success: false,
-        message: "Book not found",
-      });
+      throw new Error("Book update failed");
+    }
+    databaseUpdated = true;
+
+    // Delete old S3 PDF only after database update succeeds
+    if (
+      newUploadedKey &&
+      oldFileUrl?.startsWith("flipbook/")
+    ) {
+      try {
+        await s3.send(
+          new DeleteObjectCommand({
+            Bucket: BUCKET_NAME,
+            Key: oldFileUrl,
+          })
+        );
+      } catch (deleteError) {
+        console.error("OLD PDF DELETE ERROR:", deleteError);
+      }
     }
 
-    res.status(200).json({
+    // Do not expose S3 object key in response
+    const responseBook = updated.toObject();
+
+    if (responseBook.fileUrl?.startsWith("flipbook/")) {
+      responseBook.fileUrl = "";
+    }
+
+    return res.status(200).json({
       success: true,
       message: "Book updated successfully",
-      data: updated,
+      data: responseBook,
     });
 
   } catch (err) {
     console.error("UPDATE BOOK ERROR:", err);
 
-    res.status(500).json({
+    // Cleanup only the newly uploaded PDF
+  if (newUploadedKey && !databaseUpdated) {
+      try {
+        await s3.send(
+          new DeleteObjectCommand({
+            Bucket: BUCKET_NAME,
+            Key: newUploadedKey,
+          })
+        );
+      } catch (deleteError) {
+        console.error("NEW PDF CLEANUP ERROR:", deleteError);
+      }
+    }
+
+    return res.status(500).json({
       success: false,
-      message: err.message,
+      message: "Unable to update book",
     });
   }
 };
 
-// =========================
-// DELETE BOOK
-// =========================
 export const deleteBooks = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const deleted = await Book.findByIdAndDelete(id);
+    const book = await Book.findById(id);
 
-    if (!deleted) {
+    if (!book) {
       return res.status(404).json({
         success: false,
         message: "Book not found",
       });
     }
+
+    // Delete PDF from S3 if it is an S3 object
+    if (book.fileUrl?.startsWith("flipbook/")) {
+      await s3.send(
+        new DeleteObjectCommand({
+          Bucket: BUCKET_NAME,
+          Key: book.fileUrl,
+        })
+      );
+    }
+
+    // Delete MongoDB record
+    await Book.findByIdAndDelete(id);
 
     res.status(200).json({
       success: true,
@@ -185,7 +386,7 @@ export const deleteBooks = async (req, res) => {
 
     res.status(500).json({
       success: false,
-      message: err.message,
+      message: "Unable to delete book",
     });
   }
 };

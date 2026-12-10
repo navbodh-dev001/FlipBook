@@ -5,17 +5,18 @@ import HTMLFlipBook from "react-pageflip";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
+import API_BASE_URL from "../../config/api";
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
 function FlipPage() {
   const location = useLocation();
   const navigate = useNavigate();
 
-  const selectedBook = location.state?.book;
+const selectedBook = location.state?.book;
 
-const pdf =
-  location.state?.pdf ||
-  selectedBook?.fileUrl;
+const pdf = selectedBook?._id
+  ? `${API_BASE_URL}/api/books/${selectedBook._id}/pdf`
+  : null;
 
   const [pages, setPages] = useState([]);
   const [currentPage, setCurrentPage] = useState(0);
@@ -43,8 +44,8 @@ const pdf =
 
         setZoom((z) =>
           e.deltaY < 0
-            ? Math.min(z + 0.1, 2.5)
-            : Math.max(z - 0.1, 0.6)
+            ? Math.min(z + 0.1, 2)
+            : Math.max(z - 0.1, 0.8)
         );
       }
     };
@@ -75,8 +76,8 @@ const pdf =
 
         if (Math.abs(diff) > 5) {
           setZoom((z) => {
-            const next = diff > 0 ? z + 0.03 : z - 0.03;
-            return Math.min(2.5, Math.max(0.6, next));
+         const next = diff > 0 ? z + 0.03 : z - 0.03;
+return Math.min(2, Math.max(0.8, next));
           });
 
           lastDistance = newDistance;
@@ -118,12 +119,20 @@ const pdf =
       setError("PDF URL not found");
       setPdfLoading(false);
     }
+return () => {
+  cancelledRef.current = true;
 
-    return () => {
-      cancelledRef.current = true;
-      pdfTaskRef.current?.destroy();
-      flipSoundRef.current?.pause();
-    };
+  const task = pdfTaskRef.current;
+  pdfTaskRef.current = null;
+
+  if (task) {
+    task.destroy().catch((err) => {
+      console.warn("PDF cleanup:", err);
+    });
+  }
+
+  flipSoundRef.current?.pause();
+};
   }, [pdf]);
 
   // RENDER ONE PAGE
@@ -159,11 +168,12 @@ const pdf =
       setPages([]);
 
       const loadingTask = pdfjsLib.getDocument({
-        url: pdf,
-        rangeChunkSize: 65536,
-        disableStream: true,
-        disableAutoFetch: true,
-      });
+  url: pdf,
+  withCredentials: true,
+  rangeChunkSize: 65536,
+  disableStream: true,
+  disableAutoFetch: true,
+});
 
       pdfTaskRef.current = loadingTask;
 
@@ -233,11 +243,10 @@ const pdf =
   const flipPrev = () => bookRef.current?.pageFlip()?.flipPrev();
   const flipNext = () => bookRef.current?.pageFlip()?.flipNext();
 
-  // ZOOM CONTROLS
-  const zoomIn = () => setZoom((z) => Math.min(z + 0.2, 2.5));
-  const zoomOut = () => setZoom((z) => Math.max(z - 0.2, 0.6));
-  const resetZoom = () => setZoom(1);
-
+ // ZOOM CONTROLS
+const zoomIn = () => setZoom((z) => Math.min(z + 0.1, 2));
+const zoomOut = () => setZoom((z) => Math.max(z - 0.1, 0.8));
+const resetZoom = () => setZoom(1);
   // FULLSCREEN READER
   const enterFullScreen = () => {
     const el = containerRef.current;
