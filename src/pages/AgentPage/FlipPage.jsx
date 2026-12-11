@@ -28,8 +28,9 @@ const pdf = selectedBook?._id
   const bookRef = useRef(null);
   const containerRef = useRef(null);
   const flipSoundRef = useRef(null);
-  const pdfTaskRef = useRef(null);
-  const cancelledRef = useRef(false);
+ const pdfTaskRef = useRef(null);
+const pdfDestroyPromiseRef = useRef(Promise.resolve());
+const activeRenderTaskRef = useRef(null);
 
   // ZOOM + TOUCH HANDLING
   useEffect(() => {
@@ -105,81 +106,79 @@ return Math.min(2, Math.max(0.8, next));
   }, []);
 
   // LOAD PDF
-  useEffect(() => {
-    cancelledRef.current = false;
-
-    flipSoundRef.current = new Audio(
-      "/oxidvideos-page-flip-1-178322.mp3"
-    );
-    flipSoundRef.current.volume = 0.6;
-
-    if (pdf) {
-      loadPDF();
-    } else {
-      setError("PDF URL not found");
-      setPdfLoading(false);
-    }
-return () => {
-  cancelledRef.current = true;
-
-  const task = pdfTaskRef.current;
-  pdfTaskRef.current = null;
-
-  if (task) {
-    task.destroy().catch((err) => {
-      console.warn("PDF cleanup:", err);
-    });
-  }
-
-  flipSoundRef.current?.pause();
-};
-  }, [pdf]);
+  
 
   // RENDER ONE PAGE
-  const renderPDFPage = async (pdfDoc, pageNumber) => {
+  // RENDER ONE PDF PAGE
+  const renderPDFPage = async (pdfDoc, pageNumber, isCancelled) => {
     const page = await pdfDoc.getPage(pageNumber);
-    const viewport = page.getViewport({ scale: 1.1 });
 
+    if (isCancelled()) {
+      page.cleanup();
+      throw new DOMException("PDF loading cancelled", "AbortError");
+    }
+
+    const viewport = page.getViewport({ scale: 1.1 });
     const canvas = document.createElement("canvas");
     const context = canvas.getContext("2d");
 
     canvas.width = viewport.width;
     canvas.height = viewport.height;
 
-    await page.render({
+    const renderTask = page.render({
       canvasContext: context,
       viewport,
-    }).promise;
+    });
 
-    const image = canvas.toDataURL("image/webp", 0.82);
+    activeRenderTaskRef.current = renderTask;
 
-    canvas.width = 0;
-    canvas.height = 0;
-    page.cleanup();
+    try {
+      await renderTask.promise;
 
-    return image;
+      if (isCancelled()) {
+        throw new DOMException("PDF loading cancelled", "AbortError");
+      }
+
+      return canvas.toDataURL("image/webp", 0.82);
+    } finally {
+      if (activeRenderTaskRef.current === renderTask) {
+        activeRenderTaskRef.current = null;
+      }
+
+      canvas.width = 0;
+      canvas.height = 0;
+      page.cleanup();
+    }
   };
 
   // FAST AWS S3 PDF LOADING
-  const loadPDF = async () => {
+  const loadPDF = async (isCancelled) => {
     try {
+      if (!pdf) {
+        setError("PDF URL not found");
+        setPdfLoading(false);
+        return;
+      }
+
       setPdfLoading(true);
       setError("");
       setPages([]);
+      setCurrentPage(0);
+      setTotalPages(0);
 
       const loadingTask = pdfjsLib.getDocument({
-  url: pdf,
-  withCredentials: true,
-  rangeChunkSize: 65536,
-  disableStream: true,
-  disableAutoFetch: true,
-});
+        url: pdf,
+        withCredentials: true,
+        rangeChunkSize: 65536,
+        disableStream: true,
+        disableAutoFetch: true,
+      });
 
       pdfTaskRef.current = loadingTask;
 
       const pdfDoc = await loadingTask.promise;
 
-      if (cancelledRef.current) return;
+      if (isCancelled()) return;
 
       const total = Math.min(pdfDoc.numPages, 30);
 
@@ -190,10 +189,14 @@ return () => {
       setTotalPages(total);
       setPages(Array(total).fill(null));
 
-      // FIRST PAGE
-      const firstPage = await renderPDFPage(pdfDoc, 1);
+      // RENDER FIRST PAGE
+      const firstPage = await renderPDFPage(
+        pdfDoc,
+        1,
+        isCancelled
+      );
 
-      if (cancelledRef.current) return;
+      if (isCancelled()) return;
 
       setPages((prev) => {
         const updated = [...prev];
@@ -201,17 +204,21 @@ return () => {
         return updated;
       });
 
-      // OPEN BOOK
+      // SHOW BOOK AFTER FIRST PAGE
       setPdfLoading(false);
 
-      // BACKGROUND PAGE RENDERING
+      // RENDER REMAINING PAGES IN BACKGROUND
       for (let i = 2; i <= total; i++) {
-        if (cancelledRef.current) return;
+        if (isCancelled()) return;
 
         try {
-          const pageImage = await renderPDFPage(pdfDoc, i);
+          const pageImage = await renderPDFPage(
+            pdfDoc,
+            i,
+            isCancelled
+          );
 
-          if (cancelledRef.current) return;
+          if (isCancelled()) return;
 
           setPages((prev) => {
             const updated = [...prev];
@@ -219,17 +226,93 @@ return () => {
             return updated;
           });
         } catch (pageError) {
+          if (isCancelled() || pageError.name === "AbortError") {
+            return;
+          }
+
           console.error(`Page ${i} error:`, pageError);
         }
       }
     } catch (err) {
-      if (cancelledRef.current) return;
+      if (isCancelled() || err.name === "AbortError") return;
 
       console.error("PDF Loading Error:", err);
       setError(err.message || "Unable to load PDF");
       setPdfLoading(false);
     }
   };
+
+  // LOAD PDF WITH SAFE WORKER CLEANUP
+  useEffect(() => {
+    let cancelled = false;
+
+    flipSoundRef.current = new Audio(
+      "/oxidvideos-page-flip-1-178322.mp3"
+    );
+    flipSoundRef.current.volume = 0.6;
+
+    const isCancelled = () => cancelled;
+
+    const startLoading = async () => {
+      try {
+        await pdfDestroyPromiseRef.current;
+
+        if (cancelled) return;
+
+        await loadPDF(isCancelled);
+      } catch (err) {
+        if (!cancelled) {
+          console.error("PDF loading error:", err);
+          setError(err.message || "Unable to load PDF");
+          setPdfLoading(false);
+        }
+      }
+    };
+
+    startLoading();
+
+    return () => {
+      cancelled = true;
+
+      const task = pdfTaskRef.current;
+      const renderTask = activeRenderTaskRef.current;
+
+      if (renderTask) {
+        try {
+          renderTask.cancel();
+        } catch (err) {
+          // Rendering may already be completed
+        }
+      }
+
+      if (pdfTaskRef.current === task) {
+        pdfTaskRef.current = null;
+      }
+
+      pdfDestroyPromiseRef.current = (async () => {
+        if (renderTask) {
+          try {
+            await renderTask.promise;
+          } catch (err) {
+            // Expected when rendering is cancelled
+          }
+        }
+
+        if (task) {
+          try {
+            await task.destroy();
+          } catch (err) {
+            console.warn("PDF cleanup:", err);
+          }
+        }
+      })();
+
+      flipSoundRef.current?.pause();
+    };
+  }, [pdf]);
+
+      // BACKGROUND PAGE RENDERING
+   
 
   // SOUND
   const playFlipSound = () => {
