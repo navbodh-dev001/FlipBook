@@ -1,4 +1,5 @@
-import React from "react";
+
+import React, { useEffect, useRef } from "react";
 import { Routes, Route, Navigate, Outlet } from "react-router-dom";
 
 import Layout from "./layout/Layout";
@@ -8,6 +9,8 @@ import Dashboard from "./Component/Dashboard";
 import AgentDashboard from "./Component/AgentDashboard";
 import Loginform from "./Component/Loginform";
 import Agentlogin from "./Component/Agentlogin";
+
+import { syncOfflineBooks } from "./utils/offlineSync";
 
 // USER PAGES
 import UserBooks from "./pages/UserPage/books";
@@ -28,6 +31,146 @@ import AgentFlipPage from "./pages/AgentPage/FlipPage";
 import AgentViewMoreBooks from "./pages/AgentPage/ViewMoreBooks";
 import AgentFollowUp from "./pages/AgentPage/FollowUp";
 import VisitForm from "./pages/AgentPage/VisitForm";
+
+// ==========================
+// OFFLINE SYNC
+// ==========================
+
+function OfflineSyncRunner() {
+  const syncRunning = useRef(false);
+
+  const [syncStatus, setSyncStatus] = React.useState({
+    visible: false,
+    current: 0,
+    total: 0,
+    downloaded: 0,
+    skipped: 0,
+    failed: 0,
+    title: "",
+    status: "syncing",
+  });
+
+useEffect(() => {
+  const startSync = async () => {
+    if (!navigator.onLine || syncRunning.current) return;
+
+    syncRunning.current = true;
+
+    setSyncStatus({
+      visible: true,
+      current: 0,
+      total: 0,
+      downloaded: 0,
+      skipped: 0,
+      failed: 0,
+      title: "Checking for new books...",
+      status: "syncing",
+    });
+
+    try {
+      const result = await syncOfflineBooks((progress) => {
+        setSyncStatus({
+          visible: true,
+          ...progress,
+          status: "syncing",
+        });
+      });
+
+      setSyncStatus({
+        visible: true,
+        current: result.total,
+        total: result.total,
+        downloaded: result.downloaded,
+        skipped: result.skipped,
+        failed: result.failed,
+        title: "Synchronization completed",
+        status: "completed",
+      });
+    } catch (error) {
+      console.error("Offline sync error:", error);
+
+      setSyncStatus((previous) => ({
+        ...previous,
+        visible: true,
+        title: error.message || "Synchronization failed",
+        status: "error",
+      }));
+    } finally {
+      syncRunning.current = false;
+    }
+  };
+
+  // App open hone par first sync
+  startSync();
+
+  // Internet reconnect hone par sync
+  window.addEventListener("online", startSync);
+
+  // Har 5 minute mein new books check
+  const syncInterval = setInterval(startSync, 5 * 60 * 1000);
+
+  return () => {
+    window.removeEventListener("online", startSync);
+    clearInterval(syncInterval);
+  };
+}, []);
+
+
+  if (!syncStatus.visible) {
+    return null;
+  }
+
+  const percentage = syncStatus.total
+    ? Math.round(
+        (syncStatus.current / syncStatus.total) * 100
+      )
+    : 0;
+
+  return (
+    <div className="fixed bottom-4 right-4 z-[9999] w-[320px] max-w-[calc(100vw-32px)] rounded-xl border border-gray-200 bg-white p-4 shadow-xl">
+
+      <div className="mb-2 flex items-center justify-between">
+        <h3 className="font-semibold text-gray-800">
+          Offline Book Sync
+        </h3>
+
+        <span className="text-sm text-gray-500">
+          {percentage}%
+        </span>
+      </div>
+
+      <div className="mb-3 h-2 overflow-hidden rounded-full bg-gray-200">
+        <div
+          className="h-full rounded-full bg-green-600 transition-all duration-300"
+          style={{ width: `${percentage}%` }}
+        />
+      </div>
+
+      <p className="mb-2 text-sm text-gray-600">
+        {syncStatus.title}
+      </p>
+
+      <div className="flex justify-between text-xs text-gray-600">
+        <span>Downloaded: {syncStatus.downloaded}</span>
+        <span>Skipped: {syncStatus.skipped}</span>
+        <span>Failed: {syncStatus.failed}</span>
+      </div>
+
+      {syncStatus.status === "completed" && (
+        <p className="mt-3 text-sm font-medium text-green-700">
+          Sync completed successfully.
+        </p>
+      )}
+
+      {syncStatus.status === "error" && (
+        <p className="mt-3 text-sm font-medium text-red-600">
+          Sync stopped. Please reconnect and try again.
+        </p>
+      )}
+    </div>
+  );
+}
+
 
 // ==========================
 // PUBLIC ROUTE
@@ -68,7 +211,12 @@ function RoleRoute({ allowedRole }) {
     );
   }
 
-  return <Outlet />;
+  return (
+    <>
+      <OfflineSyncRunner />
+      <Outlet />
+    </>
+  );
 }
 
 // ==========================
@@ -83,7 +231,7 @@ export default function App() {
         <Route path="/" element={<Loginform />} />
       </Route>
 
-      {/* USER PANEL */}
+      {/* USER PANEL - ADMIN */}
       <Route element={<RoleRoute allowedRole="admin" />}>
         <Route element={<Layout />}>
 
@@ -117,14 +265,17 @@ export default function App() {
           <Route path="/agent/books" element={<AgentBooks />} />
           <Route path="/agent/ticket" element={<AgentTicket />} />
           <Route path="/agent/classpage" element={<AgentClassPage />} />
+
           <Route
             path="/agent/viewmorebooks"
             element={<AgentViewMoreBooks />}
           />
+
           <Route
             path="/agent/followup"
             element={<AgentFollowUp />}
           />
+
           <Route
             path="/agent/flippage"
             element={<AgentFlipPage />}

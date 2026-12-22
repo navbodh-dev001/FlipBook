@@ -6,6 +6,7 @@ import * as pdfjsLib from "pdfjs-dist";
 import PdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?worker";
 
 import API_BASE_URL from "../../config/api";
+import { getOfflineBook } from "../../utils/offlineStorage";
 
 pdfjsLib.GlobalWorkerOptions.workerPort = new PdfWorker();
 
@@ -33,6 +34,13 @@ function FlipPage() {
   const pdfTaskRef = useRef(null);
   const pdfDestroyPromiseRef = useRef(Promise.resolve());
   const activeRenderTaskRef = useRef(null);
+
+  // Lazy rendering references
+  const pdfDocRef = useRef(null);
+  const maxPagesRef = useRef(0);
+  const renderedPagesRef = useRef(new Set());
+  const renderingPagesRef = useRef(new Set());
+  const renderQueueRef = useRef(Promise.resolve());
 
   // =========================
   // ZOOM + TOUCH HANDLING
@@ -63,20 +71,13 @@ function FlipPage() {
 
     const handleTouchStart = (e) => {
       if (e.touches.length === 2) {
-        lastDistance = getDistance(
-          e.touches[0],
-          e.touches[1]
-        );
+        lastDistance = getDistance(e.touches[0], e.touches[1]);
       }
     };
 
     const handleTouchMove = (e) => {
       if (e.touches.length === 2 && lastDistance !== null) {
-        const newDistance = getDistance(
-          e.touches[0],
-          e.touches[1]
-        );
-
+        const newDistance = getDistance(e.touches[0], e.touches[1]);
         const diff = newDistance - lastDistance;
 
         if (Math.abs(diff) > 5) {
@@ -124,8 +125,13 @@ function FlipPage() {
     const canvas = document.createElement("canvas");
     const context = canvas.getContext("2d");
 
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
+    if (!context) {
+      page.cleanup();
+      throw new Error("Unable to create canvas context");
+    }
+
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
 
     const renderTask = page.render({
       canvasContext: context,
@@ -154,14 +160,60 @@ function FlipPage() {
   };
 
   // =========================
-  // FAST PDF LOADING
+  // LAZY PAGE RENDER QUEUE
+  // =========================
+  const queuePageRender = (pageNumber, isCancelled) => {
+    const pdfDoc = pdfDocRef.current;
+
+    if (
+      !pdfDoc ||
+      pageNumber < 1 ||
+      pageNumber > maxPagesRef.current ||
+      renderedPagesRef.current.has(pageNumber) ||
+      renderingPagesRef.current.has(pageNumber)
+    ) {
+      return;
+    }
+
+    renderingPagesRef.current.add(pageNumber);
+
+    renderQueueRef.current = renderQueueRef.current
+      .then(async () => {
+        if (isCancelled() || !pdfDocRef.current) return;
+
+        const pageImage = await renderPDFPage(
+          pdfDoc,
+          pageNumber,
+          isCancelled
+        );
+
+        if (isCancelled()) return;
+
+        renderedPagesRef.current.add(pageNumber);
+
+        setPages((prev) => {
+          const updated = [...prev];
+          updated[pageNumber - 1] = pageImage;
+          return updated;
+        });
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError" && !isCancelled()) {
+          console.error(`Page ${pageNumber} rendering error:`, err);
+        }
+      })
+      .finally(() => {
+        renderingPagesRef.current.delete(pageNumber);
+      });
+  };
+
+  // =========================
+  // LOAD PDF
   // =========================
   const loadPDF = async (isCancelled) => {
     try {
-      if (!pdf) {
-        setError("PDF URL not found");
-        setPdfLoading(false);
-        return;
+      if (!selectedBook?._id) {
+        throw new Error("Book not found");
       }
 
       setPdfLoading(true);
@@ -170,14 +222,41 @@ function FlipPage() {
       setCurrentPage(0);
       setTotalPageCount(0);
 
-      const loadingTask = pdfjsLib.getDocument({
-        url: pdf,
-        withCredentials: true,
-        rangeChunkSize: 65536,
-        disableStream: true,
-        disableAutoFetch: true,
-      });
+      pdfDocRef.current = null;
+      maxPagesRef.current = 0;
+      renderedPagesRef.current.clear();
+      renderingPagesRef.current.clear();
+      renderQueueRef.current = Promise.resolve();
 
+      let pdfSource;
+
+      // OFFLINE PDF
+      if (!navigator.onLine) {
+        const savedBook = await getOfflineBook(selectedBook._id);
+
+        if (!savedBook?.pdf) {
+          throw new Error(
+            "This book is not saved offline. Please connect to internet and sync."
+          );
+        }
+
+        pdfSource = {
+          data: new Uint8Array(await savedBook.pdf.arrayBuffer()),
+        };
+      } else {
+        // ONLINE PDF
+        pdfSource = {
+          url: pdf,
+          withCredentials: true,
+          rangeChunkSize: 65536,
+          disableStream: true,
+          disableAutoFetch: true,
+        };
+      }
+
+      if (isCancelled()) return;
+
+      const loadingTask = pdfjsLib.getDocument(pdfSource);
       pdfTaskRef.current = loadingTask;
 
       const pdfDoc = await loadingTask.promise;
@@ -190,10 +269,13 @@ function FlipPage() {
         throw new Error("PDF must have at least 2 pages");
       }
 
+      pdfDocRef.current = pdfDoc;
+      maxPagesRef.current = total;
+
       setTotalPageCount(total);
       setPages(Array(total).fill(null));
 
-      // RENDER FIRST PAGE
+      // First page (cover)
       const firstPage = await renderPDFPage(
         pdfDoc,
         1,
@@ -202,41 +284,33 @@ function FlipPage() {
 
       if (isCancelled()) return;
 
+      renderedPagesRef.current.add(1);
+
       setPages((prev) => {
         const updated = [...prev];
         updated[0] = firstPage;
         return updated;
       });
 
-      // SHOW BOOK AFTER FIRST PAGE
+      // Render second page for the initial spread
+      const secondPage = await renderPDFPage(
+        pdfDoc,
+        2,
+        isCancelled
+      );
+
+      if (isCancelled()) return;
+
+      renderedPagesRef.current.add(2);
+
+      setPages((prev) => {
+        const updated = [...prev];
+        updated[1] = secondPage;
+        return updated;
+      });
+
+      // Show book after first two pages are ready
       setPdfLoading(false);
-
-      // REMAINING PAGES IN BACKGROUND
-      for (let i = 2; i <= total; i++) {
-        if (isCancelled()) return;
-
-        try {
-          const pageImage = await renderPDFPage(
-            pdfDoc,
-            i,
-            isCancelled
-          );
-
-          if (isCancelled()) return;
-
-          setPages((prev) => {
-            const updated = [...prev];
-            updated[i - 1] = pageImage;
-            return updated;
-          });
-        } catch (pageError) {
-          if (isCancelled() || pageError.name === "AbortError") {
-            return;
-          }
-
-          console.error(`Page ${i} error:`, pageError);
-        }
-      }
     } catch (err) {
       if (isCancelled() || err.name === "AbortError") return;
 
@@ -247,18 +321,18 @@ function FlipPage() {
   };
 
   // =========================
-  // LOAD PDF WITH SAFE WORKER CLEANUP
+  // LOAD PDF + SAFE CLEANUP
   // =========================
   useEffect(() => {
     let cancelled = false;
+
+    const isCancelled = () => cancelled;
 
     flipSoundRef.current = new Audio(
       "/oxidvideos-page-flip-1-178322.mp3"
     );
 
     flipSoundRef.current.volume = 0.6;
-
-    const isCancelled = () => cancelled;
 
     const startLoading = async () => {
       try {
@@ -284,11 +358,14 @@ function FlipPage() {
       const task = pdfTaskRef.current;
       const renderTask = activeRenderTaskRef.current;
 
+      pdfDocRef.current = null;
+      maxPagesRef.current = 0;
+
       if (renderTask) {
         try {
           renderTask.cancel();
         } catch (err) {
-          // Rendering may already be completed
+          // Render task may already be completed
         }
       }
 
@@ -315,6 +392,7 @@ function FlipPage() {
       })();
 
       flipSoundRef.current?.pause();
+      flipSoundRef.current = null;
     };
   }, [pdf]);
 
@@ -329,10 +407,32 @@ function FlipPage() {
   };
 
   // =========================
+  // HANDLE PAGE FLIP
+  // =========================
+  const handlePageFlip = (e) => {
+    const pageIndex = e.data;
+
+    setCurrentPage(pageIndex);
+
+    // Render pages ahead of the current spread.
+    // Pages already rendered are skipped.
+    const isCancelled = () => !pdfDocRef.current;
+
+    for (let offset = 1; offset <= 4; offset++) {
+      queuePageRender(pageIndex + offset + 1, isCancelled);
+    }
+  };
+
+  // =========================
   // FLIP CONTROLS
   // =========================
-  const flipPrev = () => bookRef.current?.pageFlip()?.flipPrev();
-  const flipNext = () => bookRef.current?.pageFlip()?.flipNext();
+  const flipPrev = () => {
+    bookRef.current?.pageFlip()?.flipPrev();
+  };
+
+  const flipNext = () => {
+    bookRef.current?.pageFlip()?.flipNext();
+  };
 
   const totalPages = totalPageCount;
 
@@ -342,7 +442,7 @@ function FlipPage() {
       : 0;
 
   // =========================
-  // FULLSCREEN READER
+  // FULLSCREEN
   // =========================
   const enterFullScreen = () => {
     const el = containerRef.current;
@@ -368,25 +468,25 @@ function FlipPage() {
       ref={containerRef}
       className="lg:h-[82.5vh] sm:h-[75vh] h-[75vh] flex flex-col lg:ml-[30px] rounded-xl overflow-hidden bg-gradient-to-br from-[#fff7f0] via-[#fffaf5] to-[#f7efe7]"
     >
- {pdfLoading && (
-  <div className="flex justify-center lg:mt-[12%] sm:mt-[43%] mt-[37%] py-20">
-    <div className="flex items-center gap-3 bg-white px-6 py-3 rounded-full shadow-md">
-      <div className="w-5 h-5 border-2 border-[#572C10]/20 border-t-[#572C10] rounded-full animate-spin"></div>
-      <span className="text-[#572C10] font-medium">
-        Loading Book...
-      </span>
-    </div>
-  </div>
-)}
+      {pdfLoading && (
+        <div className="flex justify-center lg:mt-[12%] sm:mt-[43%] mt-[37%] py-20">
+          <div className="flex items-center gap-3 bg-white px-6 py-3 rounded-full shadow-md">
+            <div className="w-5 h-5 border-2 border-[#572C10]/20 border-t-[#572C10] rounded-full animate-spin"></div>
+            <span className="text-[#572C10] font-medium">
+              Loading Book...
+            </span>
+          </div>
+        </div>
+      )}
 
-{error && (
-  <div className="flex justify-center items-center flex-1 text-red-600">
-    {error}
-  </div>
-)}
+      {error && (
+        <div className="flex justify-center items-center flex-1 text-red-600">
+          {error}
+        </div>
+      )}
 
-{!pdfLoading && !error && (
-  <>
+      {!pdfLoading && !error && (
+        <>
           {pages.length > 0 && (
             <div className="px-4 sm:px-6 pt-3">
               <div className="flex justify-between text-xs text-[#3b2414] mb-1">
@@ -405,9 +505,7 @@ function FlipPage() {
             </div>
           )}
 
-          {/* =========================
-              ZOOM WRAPPER
-          ========================= */}
+          {/* ZOOM WRAPPER */}
           <div
             className="flex-1 mt-[10px] flex justify-center items-center overflow-hidden"
             style={{
@@ -419,93 +517,116 @@ function FlipPage() {
           >
             <div style={{ touchAction: "pan-y" }}>
               {pages.length > 0 && (
-               <HTMLFlipBook
-  ref={bookRef}
-  width={340}
-  height={460}
-  minWidth={280}
-  maxWidth={380}
-  minHeight={380}
-  maxHeight={520}
-  size="stretch"
-  showCover={true}
-  drawShadow={true}
-  maxShadowOpacity={0.6}
-  flippingTime={900}
-
-  // ✅ LEFT + RIGHT PAGE VIEW
-  usePortrait={false}
-
-  // ✅ DRAG ONLY FLIP CONTROL
-  useMouseEvents={true}
-  mobileScrollSupport={false}
-  swipeDistance={25}
-
-  // 🔥 IMPORTANT FIX
-  disableFlipByClick={false}
-  clickEventForward={false}
-
-  startPage={0}
-
-  onChangeState={(e) => {
-    if (e.data === "flipping") playFlipSound();
-  }}
-  onFlip={(e) => setCurrentPage(e.data)}
->
-               {Array.from({ length: totalPageCount }, (_, index) => (
-  <div
-    key={index}
-    className="bg-white flex items-center justify-center border border-[#eadfd3] overflow-hidden"
-  >
-    {pages[index] ? (
-      <img
-        src={pages[index]}
-        alt={`Page ${index + 1}`}
-        draggable={false}
-        style={{
-          width: "100%",
-          height: "100%",
-          objectFit: "contain",
-          pointerEvents: "none",
-        }}
-      />
-    ) : (
-      <span className="text-sm text-gray-400">
-        Loading page...
-      </span>
-    )}
-  </div>
-))}
+                <HTMLFlipBook
+                  ref={bookRef}
+                  width={340}
+                  height={460}
+                  minWidth={280}
+                  maxWidth={380}
+                  minHeight={380}
+                  maxHeight={520}
+                  size="stretch"
+                  showCover={true}
+                  drawShadow={true}
+                  maxShadowOpacity={0.6}
+                  flippingTime={900}
+                  usePortrait={false}
+                  useMouseEvents={true}
+                  mobileScrollSupport={false}
+                  swipeDistance={25}
+                  disableFlipByClick={false}
+                  clickEventForward={false}
+                  startPage={0}
+                  onChangeState={(e) => {
+                    if (e.data === "flipping") {
+                      playFlipSound();
+                    }
+                  }}
+                  onFlip={handlePageFlip}
+                >
+                  {Array.from({ length: totalPageCount }, (_, index) => (
+                    <div
+                      key={index}
+                      className="bg-white flex items-center justify-center border border-[#eadfd3] overflow-hidden"
+                    >
+                      {pages[index] ? (
+                        <img
+                          src={pages[index]}
+                          alt={`Page ${index + 1}`}
+                          draggable={false}
+                          style={{
+                            width: "100%",
+                            height: "100%",
+                            objectFit: "contain",
+                            pointerEvents: "none",
+                          }}
+                        />
+                      ) : (
+                        <span className="text-sm text-gray-400">
+                          Loading page...
+                        </span>
+                      )}
+                    </div>
+                  ))}
                 </HTMLFlipBook>
               )}
             </div>
           </div>
 
-          {/* =========================
-              CONTROLS (UNCHANGED)
-          ========================= */}
+          {/* CONTROLS */}
           <div className="shrink-0 bg-white/90 backdrop-blur-md border-t border-[#eadfd3] py-3">
             <div className="flex justify-center items-center gap-3 flex-wrap">
-              <button onClick={zoomOut} className="px-3 py-2 rounded-lg text-sm font-bold bg-gray-200 hover:bg-gray-300">➖</button>
-              <button onClick={resetZoom} className="px-3 py-2 rounded-lg text-sm font-semibold bg-yellow-500 text-white">Reset</button>
-              <button onClick={zoomIn} className="px-3 py-2 rounded-lg text-sm font-bold bg-gray-200 hover:bg-gray-300">➕</button>
+              <button
+                onClick={zoomOut}
+                className="px-3 py-2 rounded-lg text-sm font-bold bg-gray-200 hover:bg-gray-300"
+              >
+                ➖
+              </button>
 
-              <button onClick={enterFullScreen} className="px-5 py-2 rounded-xl text-sm font-semibold bg-black text-white hover:scale-105">
+              <button
+                onClick={resetZoom}
+                className="px-3 py-2 rounded-lg text-sm font-semibold bg-yellow-500 text-white"
+              >
+                Reset
+              </button>
+
+              <button
+                onClick={zoomIn}
+                className="px-3 py-2 rounded-lg text-sm font-bold bg-gray-200 hover:bg-gray-300"
+              >
+                ➕
+              </button>
+
+              <button
+                onClick={enterFullScreen}
+                className="px-5 py-2 rounded-xl text-sm font-semibold bg-black text-white hover:scale-105"
+              >
                 Reader
               </button>
 
-              <button onClick={flipPrev} disabled={currentPage === 0} className="px-5 py-2 rounded-xl text-sm font-semibold bg-[#99582A] text-white">
+              <button
+                onClick={flipPrev}
+                disabled={currentPage === 0}
+                className="px-5 py-2 rounded-xl text-sm font-semibold bg-[#99582A] text-white disabled:opacity-40"
+              >
                 ⬅ Prev
               </button>
 
-              <button onClick={() => navigate(-1)} className="px-5 py-2 rounded-xl text-sm font-semibold bg-blue-500 text-white">
+              <button
+                onClick={() => navigate(-1)}
+                className="px-5 py-2 rounded-xl text-sm font-semibold bg-blue-500 text-white"
+              >
                 Back
               </button>
 
-              <button onClick={flipNext} disabled={
-  currentPage >= totalPages - 1 ||
-  !pages[currentPage + 1]
-} className="px-5 py-2 rounded-xl text-sm font-semibold bg-[#99582A] text-white">
+              <button
+                onClick={flipNext}
+                disabled={
+                  currentPage >= totalPages - 1 ||
+                  !pages[currentPage + 1]
+                }
+                className="px-5 py-2 rounded-xl text-sm font-semibold bg-[#99582A] text-white disabled:opacity-40"
+              >
                 Next ➡
               </button>
             </div>

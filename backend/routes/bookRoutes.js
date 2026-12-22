@@ -4,6 +4,7 @@ import express from "express";
 import {
   getBooks,
   streamBookPdf,
+  streamBookCover,
   uploadBooks,
   updateBooks,
   deleteBooks,
@@ -11,6 +12,7 @@ import {
 
 import {
   login,
+  logout,
   agentsignup,
   getAgents,
   agentupdate,
@@ -29,6 +31,7 @@ const router = express.Router();
 // =========================
 // UPLOAD BOOK - ADMIN ONLY
 // =========================
+
 router.post(
   "/upload",
   protect,
@@ -43,21 +46,26 @@ router.post(
 // =========================
 // GET ALL BOOKS
 // =========================
+
 router.get("/", getBooks);
 
 // =========================
 // STREAM BOOK PDF
 // ADMIN + AGENT
 // =========================
+
 router.get(
   "/:id/pdf",
   protect,
   streamBookPdf
 );
 
+
+router.get("/:id/cover", protect, streamBookCover);
 // =========================
 // UPDATE BOOK - ADMIN ONLY
 // =========================
+
 router.put(
   "/:id",
   protect,
@@ -72,6 +80,7 @@ router.put(
 // =========================
 // DELETE BOOK - ADMIN ONLY
 // =========================
+
 router.delete(
   "/:id",
   protect,
@@ -82,6 +91,7 @@ router.delete(
 // =========================
 // AGENT AUTH
 // =========================
+
 router.post(
   "/agentsignup",
   protect,
@@ -89,7 +99,17 @@ router.post(
   agentsignup
 );
 
+// LOGIN
+
 router.post("/login", login);
+
+// LOGOUT
+
+router.post("/logout", logout);
+
+// =========================
+// AGENT MANAGEMENT - ADMIN ONLY
+// =========================
 
 router.get(
   "/agents",

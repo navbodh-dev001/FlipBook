@@ -4,6 +4,13 @@ import React, { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import api from "../../config/axios";
+
+import {
+  getOfflineCatalog,
+  getOfflineBook,
+} from "../../utils/offlineStorage";
+
+
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
@@ -12,23 +19,28 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 // =====================
 // FAST PDF COVER GENERATOR
 // =====================
-const getPdfCover = async (pdfUrl) => {
+const getPdfCover = async (pdfSource, isOffline = false) => {
   let loadingTask;
 
   try {
-   loadingTask = pdfjsLib.getDocument({
-  url: pdfUrl,
-  withCredentials: true,
-  rangeChunkSize: 65536,
-  disableStream: true,
-  disableAutoFetch: true,
-});
+    loadingTask = pdfjsLib.getDocument(
+      isOffline
+        ? {
+            data: new Uint8Array(await pdfSource.arrayBuffer()),
+          }
+        : {
+            url: pdfSource,
+            withCredentials: true,
+            rangeChunkSize: 65536,
+            disableStream: true,
+            disableAutoFetch: true,
+          }
+    );
 
     const pdfDoc = await loadingTask.promise;
     const page = await pdfDoc.getPage(1);
 
     const viewport = page.getViewport({ scale: 0.5 });
-
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d");
 
@@ -61,89 +73,101 @@ const ClassPage = () => {
   const location = useLocation();
   const navigate = useNavigate();
 
-  const { className, category } = location.state || {};
+const { className, category, bookTitle } = location.state || {};
 
   const [mongoBooks, setMongoBooks] = useState([]);
   const [covers, setCovers] = useState({});
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    let cancelled = false;
+useEffect(() => {
+  let cancelled = false;
 
-    const fetchBooks = async () => {
+  const fetchBooks = async () => {
+    try {
+      setLoading(true);
+
+      let books = [];
+
       try {
-        setLoading(true);
-
-   const res = await api.get("/api/books");
-
-        if (cancelled) return;
-
-        const filtered = (res.data.data || []).filter(
-          (item) =>
-            item.category === category &&
-            item.className === className
-        );
-
-        // SHOW BOOKS IMMEDIATELY
-        setMongoBooks(filtered);
-
-        // USE EXISTING COVERS IF AVAILABLE
-        const existingCovers = {};
-
-        filtered.forEach((item) => {
-          if (item.coverImage) {
-            existingCovers[item._id] = item.coverImage;
-          }
-        });
-
-        setCovers(existingCovers);
-
-        // STOP MAIN LOADER WITHOUT WAITING FOR COVERS
-        setLoading(false);
-
-        // GENERATE COVERS IN BACKGROUND
-        for (const item of filtered) {
-          if (cancelled) return;
-
-         if (item.coverImage) continue;
-
-try {
-  const pdfUrl =
-    item.fileUrl ||
-    `${API_BASE_URL}/api/books/${item._id}/pdf`;
-
-  const cover = await getPdfCover(pdfUrl);
-            if (cancelled) return;
-
-            setCovers((prev) => ({
-              ...prev,
-              [item._id]: cover,
-            }));
-          } catch (err) {
-            console.error(
-              `Cover error for ${item.title}:`,
-              err
-            );
-          }
+        if (!navigator.onLine) {
+          throw new Error("Offline mode");
         }
-      } catch (error) {
+
+        const res = await api.get("/api/books");
+        books = res.data.data;
+
+        if (!Array.isArray(books)) {
+          throw new Error("Invalid books response");
+        }
+      } catch (onlineError) {
+        console.log("Loading Agent books from offline storage");
+        books = await getOfflineCatalog();
+      }
+
+      const filtered = books.filter(
+  (item) =>
+    item.category?.trim() === category?.trim() &&
+    item.className?.trim() === className?.trim() &&
+    item.title?.trim().toLowerCase() ===
+      bookTitle?.trim().toLowerCase()
+);
+      if (cancelled) return;
+
+      setMongoBooks(filtered);
+
+      const existingCovers = {};
+
+      filtered.forEach((item) => {
+        if (item.coverImage) {
+          existingCovers[item._id] = item.coverImage;
+        }
+      });
+
+      setCovers(existingCovers);
+      setLoading(false);
+
+      for (const item of filtered) {
+        if (cancelled) return;
+        if (item.coverImage) continue;
+
+        let cover;
+
+        if (!navigator.onLine) {
+          const savedBook = await getOfflineBook(item._id);
+
+          cover = savedBook?.pdf
+            ? await getPdfCover(savedBook.pdf, true)
+            : "/default.jpg";
+        } else {
+          const pdfUrl = `${API_BASE_URL}/api/books/${item._id}/pdf`;
+          cover = await getPdfCover(pdfUrl);
+        }
+
         if (cancelled) return;
 
-        console.error("Books fetch error:", error);
-        setLoading(false);
+        setCovers((prev) => ({
+          ...prev,
+          [item._id]: cover,
+        }));
       }
-    };
+    } catch (error) {
+      if (cancelled) return;
 
-    if (category && className) {
-      fetchBooks();
-    } else {
+      console.error("Books fetch error:", error);
       setLoading(false);
     }
+  };
 
-    return () => {
-      cancelled = true;
-    };
-  }, [category, className]);
+  if (category && className) {
+    fetchBooks();
+  } else {
+    setLoading(false);
+  }
+
+  return () => {
+    cancelled = true;
+  };
+}, [category, className]);
 
   return (
     <div className="min-h-screen lg:ml-[20px] mt-[120px] sm:mt-[70px] rounded-xl bg-gradient-to-br from-[#fff7f0] via-[#fffaf5] to-[#f7efe7] px-4 py-10">

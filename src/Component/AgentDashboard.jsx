@@ -8,7 +8,7 @@ import api from "../config/axios";
 import API_BASE_URL from "../config/api";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-
+import { getOfflineCatalog } from "../utils/offlineStorage";
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
 const AgentDashboard = () => {
@@ -111,7 +111,22 @@ withCredentials: true,
 
 const getBooks = async () => {
   try {
-   const res = await api.get("/api/books");
+    // Internet OFF: Load books from IndexedDB
+    if (!navigator.onLine) {
+      const offlineBooks = await getOfflineCatalog();
+
+      const sortedBooks = [...(offlineBooks || [])].sort(
+        (a, b) =>
+          new Date(b.createdAt || 0) -
+          new Date(a.createdAt || 0)
+      );
+
+      setBooks(sortedBooks);
+      return;
+    }
+
+    // Internet ON: Load books from API
+    const res = await api.get("/api/books");
 
     if (res.data.success) {
       const sortedBooks = [...res.data.data].sort(
@@ -122,8 +137,18 @@ const getBooks = async () => {
 
       setBooks(sortedBooks);
     }
+
   } catch (error) {
-    console.log("Error fetching books", error);
+    console.log("Online book fetch failed. Trying offline catalog.");
+
+    // API fails: Try IndexedDB
+    try {
+      const offlineBooks = await getOfflineCatalog();
+      setBooks(offlineBooks || []);
+    } catch (offlineError) {
+      console.log("Offline catalog error:", offlineError);
+      setBooks([]);
+    }
   }
 };
 

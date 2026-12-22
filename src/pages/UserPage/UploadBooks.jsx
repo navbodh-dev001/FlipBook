@@ -10,6 +10,81 @@ import {
   FaSave,
 } from "react-icons/fa";
 import useApiLoader from "../../hook/useApiLoader";
+
+import * as pdfjsLib from "pdfjs-dist";
+import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
+
+// Generate thumbnail from the first page of PDF
+const generatePdfCover = async (pdfFile) => {
+  let loadingTask;
+  let canvas;
+
+  try {
+    const pdfData = new Uint8Array(await pdfFile.arrayBuffer());
+
+    loadingTask = pdfjsLib.getDocument({
+      data: pdfData,
+    });
+
+    const pdf = await loadingTask.promise;
+    const page = await pdf.getPage(1);
+
+    // Keep thumbnail width around 400px
+    const originalViewport = page.getViewport({ scale: 1 });
+
+    const scale = Math.min(
+      1,
+      400 / originalViewport.width
+    );
+
+    const viewport = page.getViewport({ scale });
+
+    canvas = document.createElement("canvas");
+
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+
+    const context = canvas.getContext("2d");
+
+    await page.render({
+      canvasContext: context,
+      viewport,
+    }).promise;
+
+    const imageBlob = await new Promise((resolve, reject) => {
+      canvas.toBlob(
+        (blob) => {
+          if (blob) resolve(blob);
+          else reject(new Error("Thumbnail generation failed"));
+        },
+        "image/jpeg",
+        0.75
+      );
+    });
+
+    page.cleanup();
+
+    return new File(
+      [imageBlob],
+      "book-cover.jpg",
+      { type: "image/jpeg" }
+    );
+
+  } finally {
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+
+    if (loadingTask) {
+      await loadingTask.destroy();
+    }
+  }
+};
+
+
 const UploadBooks = () => {
   const navigate = useNavigate();
   const { loading, execute } = useApiLoader();
@@ -52,17 +127,23 @@ const [subject, setSubject] = useState("");
         return;
       }
 
-      const formData = new FormData();
-      formData.append("file", pdfFile);
-      formData.append("title", book);
-      formData.append("author", "Admin");
-      formData.append("description", "Book uploaded via system");
-      formData.append("category", category);
-      formData.append("className", className);
-      formData.append("subject", subject);
-      formData.append("filetype", "pdf");
-      formData.append("book", book);
-      formData.append("type", type);
+      // Generate first-page cover automatically
+const coverFile = await generatePdfCover(pdfFile);
+
+const formData = new FormData();
+
+formData.append("file", pdfFile);
+formData.append("img", coverFile);
+
+formData.append("title", book);
+formData.append("author", "Admin");
+formData.append("description", "Book uploaded via system");
+formData.append("category", category);
+formData.append("className", className);
+formData.append("subject", subject);
+formData.append("filetype", "pdf");
+formData.append("book", book);
+formData.append("type", type);
 
   const res = await execute(() =>
      axios.post(
@@ -75,9 +156,6 @@ const [subject, setSubject] = useState("");
     );
 
     
-    console.log("UPLOAD SUCCESS:", res.data);
-console.log("Uploaded Book:", res.data.data);
-console.log("PDF URL:", res.data.data.fileUrl);
 
 alert("Book Uploaded Successfully ✅");
 navigate("/books");

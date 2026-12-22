@@ -19,14 +19,17 @@ const BUCKET_NAME = "flipbook-storage-067510703871-ap-south-1-an";
 
 export const getBooks = async (req, res) => {
   try {
-    const books = await Book.find();
+    const books = await Book.find().lean();
 
     const formattedBooks = books.map((book) => {
-      const data = book.toObject();
+      const data = { ...book };
 
-      // Do not expose S3 object keys in frontend
       if (data.fileUrl?.startsWith("flipbook/")) {
         data.fileUrl = "";
+      }
+
+      if (data.coverImage?.startsWith("flipbook-covers/")) {
+        data.coverImage = "";
       }
 
       return data;
@@ -36,9 +39,8 @@ export const getBooks = async (req, res) => {
       success: true,
       data: formattedBooks,
     });
-
   } catch (err) {
-    console.error("GET BOOKS ERROR:", err.message);
+    console.error("GET BOOKS ERROR:", err);
 
     res.status(500).json({
       success: false,
@@ -47,6 +49,72 @@ export const getBooks = async (req, res) => {
   }
 };
 
+// =========================
+// STREAM BOOK COVER FROM S3
+// =========================
+
+export const streamBookCover = async (req, res) => {
+  try {
+    const book = await Book.findById(req.params.id);
+
+    if (!book) {
+      return res.status(404).json({
+        success: false,
+        message: "Book not found",
+      });
+    }
+
+    const coverKey = book.coverImage;
+
+    if (!coverKey?.startsWith("flipbook-covers/")) {
+      return res.status(404).json({
+        success: false,
+        message: "Book cover not found",
+      });
+    }
+
+    const s3Response = await s3.send(
+      new GetObjectCommand({
+        Bucket: BUCKET_NAME,
+        Key: coverKey,
+      })
+    );
+
+    res.setHeader("Content-Type", "image/jpeg");
+    res.setHeader("Cache-Control", "private, max-age=86400");
+
+    if (s3Response.ContentLength !== undefined) {
+      res.setHeader("Content-Length", s3Response.ContentLength);
+    }
+
+    s3Response.Body.on("error", (error) => {
+      console.error("COVER STREAM ERROR:", error);
+
+      if (!res.headersSent) {
+        res.status(500).end("Unable to stream cover");
+      } else {
+        res.destroy(error);
+      }
+    });
+
+    s3Response.Body.pipe(res);
+
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        s3Response.Body.destroy();
+      }
+    });
+  } catch (err) {
+    console.error("COVER STREAM ERROR:", err);
+
+    if (!res.headersSent) {
+      res.status(500).json({
+        success: false,
+        message: "Unable to load book cover",
+      });
+    }
+  }
+};
 
 
 // =========================
@@ -135,6 +203,7 @@ res.on("close", () => {
 
 export const uploadBooks = async (req, res) => {
   let uploadedKey = "";
+  let uploadedCoverKey = "";
 
   try {
     const {
@@ -147,6 +216,7 @@ export const uploadBooks = async (req, res) => {
     } = req.body;
 
     const pdfFile = req.files?.file?.[0];
+    const coverFile = req.files?.img?.[0];
 
     if (!pdfFile) {
       return res.status(400).json({
@@ -155,15 +225,21 @@ export const uploadBooks = async (req, res) => {
       });
     }
 
-    // Unique S3 object key
+    if (!coverFile) {
+      return res.status(400).json({
+        success: false,
+        message: "PDF thumbnail is missing",
+      });
+    }
+
     const safeFileName = pdfFile.originalname.replace(
       /[^a-zA-Z0-9._-]/g,
       "-"
     );
 
-    uploadedKey = `flipbook/${Date.now()}-${randomUUID()}-${safeFileName}`;
+    uploadedKey =
+      `flipbook/${Date.now()}-${randomUUID()}-${safeFileName}`;
 
-    // Upload PDF to private S3 bucket
     await s3.send(
       new PutObjectCommand({
         Bucket: BUCKET_NAME,
@@ -173,7 +249,18 @@ export const uploadBooks = async (req, res) => {
       })
     );
 
-    // Save S3 object key in MongoDB
+    uploadedCoverKey =
+      `flipbook-covers/${Date.now()}-${randomUUID()}.jpg`;
+
+    await s3.send(
+      new PutObjectCommand({
+        Bucket: BUCKET_NAME,
+        Key: uploadedCoverKey,
+        Body: coverFile.buffer,
+        ContentType: "image/jpeg",
+      })
+    );
+
     const newBook = new Book({
       title,
       description,
@@ -182,42 +269,42 @@ export const uploadBooks = async (req, res) => {
       subject,
       type,
       fileUrl: uploadedKey,
+      coverImage: uploadedCoverKey,
       img: "",
     });
-const saved = await newBook.save();
 
-// Hide S3 object key from frontend response
-const responseBook = saved.toObject();
+    const saved = await newBook.save();
 
-if (responseBook.fileUrl?.startsWith("flipbook/")) {
-  responseBook.fileUrl = "";
-}
+    const responseBook = saved.toObject();
 
-return res.status(201).json({
-  success: true,
-  message: "Book uploaded successfully",
-  data: responseBook,
-});
+    responseBook.fileUrl = "";
+    responseBook.coverImage = "";
+
+    return res.status(201).json({
+      success: true,
+      message: "Book uploaded successfully",
+      data: responseBook,
+    });
 
   } catch (err) {
     console.error("UPLOAD BOOK ERROR:", err);
 
-    // Remove uploaded S3 object if database save fails
-    if (uploadedKey) {
-      try {
-
-        await s3.send(
-          new DeleteObjectCommand({
-            Bucket: BUCKET_NAME,
-            Key: uploadedKey,
-          })
-        );
-      } catch (deleteError) {
-        console.error("S3 CLEANUP ERROR:", deleteError);
+    for (const key of [uploadedKey, uploadedCoverKey]) {
+      if (key) {
+        try {
+          await s3.send(
+            new DeleteObjectCommand({
+              Bucket: BUCKET_NAME,
+              Key: key,
+            })
+          );
+        } catch (deleteError) {
+          console.error("S3 CLEANUP ERROR:", deleteError);
+        }
       }
     }
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Unable to upload book",
     });
@@ -229,14 +316,13 @@ return res.status(201).json({
 // UPDATE BOOK
 // =========================
 export const updateBooks = async (req, res) => {
-
   let newUploadedKey = "";
+  let newCoverKey = "";
   let databaseUpdated = false;
 
   try {
     const { id } = req.params;
 
-    // Check existing book
     const existingBook = await Book.findById(id);
 
     if (!existingBook) {
@@ -247,6 +333,7 @@ export const updateBooks = async (req, res) => {
     }
 
     const oldFileUrl = existingBook.fileUrl;
+    const oldCoverImage = existingBook.coverImage;
 
     const updateData = {
       title: req.body.title,
@@ -257,8 +344,8 @@ export const updateBooks = async (req, res) => {
       type: req.body.type,
     };
 
-    // Upload new PDF only if selected
     const pdfFile = req.files?.file?.[0];
+    const coverFile = req.files?.img?.[0];
 
     if (pdfFile) {
       const safeFileName = pdfFile.originalname.replace(
@@ -281,7 +368,25 @@ export const updateBooks = async (req, res) => {
       updateData.fileUrl = newUploadedKey;
     }
 
-    // Save changes in MongoDB
+    if (coverFile) {
+      newCoverKey =
+        `flipbook-covers/${Date.now()}-${randomUUID()}.jpg`;
+
+      await s3.send(
+        new PutObjectCommand({
+          Bucket: BUCKET_NAME,
+          Key: newCoverKey,
+          Body: coverFile.buffer,
+          ContentType: "image/jpeg",
+        })
+      );
+
+      updateData.coverImage = newCoverKey;
+    } else if (pdfFile) {
+      // Do not keep an old cover for a newly replaced PDF
+      updateData.coverImage = "";
+    }
+
     const updated = await Book.findByIdAndUpdate(
       id,
       updateData,
@@ -294,13 +399,11 @@ export const updateBooks = async (req, res) => {
     if (!updated) {
       throw new Error("Book update failed");
     }
+
     databaseUpdated = true;
 
-    // Delete old S3 PDF only after database update succeeds
-    if (
-      newUploadedKey &&
-      oldFileUrl?.startsWith("flipbook/")
-    ) {
+    // Delete old PDF only after successful database update
+    if (pdfFile && oldFileUrl?.startsWith("flipbook/")) {
       try {
         await s3.send(
           new DeleteObjectCommand({
@@ -308,16 +411,36 @@ export const updateBooks = async (req, res) => {
             Key: oldFileUrl,
           })
         );
-      } catch (deleteError) {
-        console.error("OLD PDF DELETE ERROR:", deleteError);
+      } catch (error) {
+        console.error("OLD PDF DELETE ERROR:", error);
       }
     }
 
-    // Do not expose S3 object key in response
+    // Delete old cover only after successful database update
+    if (
+      (pdfFile || coverFile) &&
+      oldCoverImage?.startsWith("flipbook-covers/")
+    ) {
+      try {
+        await s3.send(
+          new DeleteObjectCommand({
+            Bucket: BUCKET_NAME,
+            Key: oldCoverImage,
+          })
+        );
+      } catch (error) {
+        console.error("OLD COVER DELETE ERROR:", error);
+      }
+    }
+
     const responseBook = updated.toObject();
 
     if (responseBook.fileUrl?.startsWith("flipbook/")) {
       responseBook.fileUrl = "";
+    }
+
+    if (responseBook.coverImage?.startsWith("flipbook-covers/")) {
+      responseBook.coverImage = "";
     }
 
     return res.status(200).json({
@@ -329,17 +452,20 @@ export const updateBooks = async (req, res) => {
   } catch (err) {
     console.error("UPDATE BOOK ERROR:", err);
 
-    // Cleanup only the newly uploaded PDF
-  if (newUploadedKey && !databaseUpdated) {
-      try {
-        await s3.send(
-          new DeleteObjectCommand({
-            Bucket: BUCKET_NAME,
-            Key: newUploadedKey,
-          })
-        );
-      } catch (deleteError) {
-        console.error("NEW PDF CLEANUP ERROR:", deleteError);
+    if (!databaseUpdated) {
+      for (const key of [newUploadedKey, newCoverKey]) {
+        if (key) {
+          try {
+            await s3.send(
+              new DeleteObjectCommand({
+                Bucket: BUCKET_NAME,
+                Key: key,
+              })
+            );
+          } catch (deleteError) {
+            console.error("NEW FILE CLEANUP ERROR:", deleteError);
+          }
+        }
       }
     }
 
@@ -349,7 +475,6 @@ export const updateBooks = async (req, res) => {
     });
   }
 };
-
 export const deleteBooks = async (req, res) => {
   try {
     const { id } = req.params;
@@ -363,20 +488,27 @@ export const deleteBooks = async (req, res) => {
       });
     }
 
-    // Delete PDF from S3 if it is an S3 object
-    if (book.fileUrl?.startsWith("flipbook/")) {
+    const keys = [
+      book.fileUrl?.startsWith("flipbook/")
+        ? book.fileUrl
+        : "",
+      book.coverImage?.startsWith("flipbook-covers/")
+        ? book.coverImage
+        : "",
+    ].filter(Boolean);
+
+    for (const key of keys) {
       await s3.send(
         new DeleteObjectCommand({
           Bucket: BUCKET_NAME,
-          Key: book.fileUrl,
+          Key: key,
         })
       );
     }
 
-    // Delete MongoDB record
     await Book.findByIdAndDelete(id);
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       message: "Book deleted successfully",
     });
@@ -384,7 +516,7 @@ export const deleteBooks = async (req, res) => {
   } catch (err) {
     console.error("DELETE BOOK ERROR:", err);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Unable to delete book",
     });

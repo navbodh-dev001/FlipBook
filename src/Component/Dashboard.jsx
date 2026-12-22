@@ -11,30 +11,57 @@ import api from "../config/axios";
 import useApiLoader from "../hook/useApiLoader";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import { getOfflineCatalog } from "../utils/offlineStorage";
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
 function PdfCover({ pdfUrl, title, bookId }) {
-
   const [cover, setCover] = useState("");
 
   useEffect(() => {
+    let cancelled = false;
+    let loadingTask;
+
     const loadCover = async () => {
       try {
-    const pdfSource = bookId
-  ? `${API_BASE_URL}/api/books/${bookId}/pdf`
-  : null;
+        let pdfData;
 
-if (!pdfSource) return;
+        // Offline: Get PDF from IndexedDB
+        if (!navigator.onLine) {
+          const savedBook = await getOfflineBook(bookId);
 
-const pdf = await pdfjsLib.getDocument({
-  url: pdfSource,
-  withCredentials: true,
-  rangeChunkSize: 65536,
-  disableStream: true,
-  disableAutoFetch: true,
-}).promise;
+          if (!savedBook?.pdf) {
+            console.log("Offline PDF not found:", bookId);
+            return;
+          }
+
+          pdfData = await savedBook.pdf.arrayBuffer();
+        } else {
+          // Online: Get PDF from backend
+          pdfData = {
+            url: `${API_BASE_URL}/api/books/${bookId}/pdf`,
+            withCredentials: true,
+            rangeChunkSize: 65536,
+            disableStream: true,
+            disableAutoFetch: true,
+          };
+        }
+
+        if (cancelled) return;
+
+        loadingTask = pdfjsLib.getDocument(
+          pdfData instanceof ArrayBuffer
+            ? { data: pdfData }
+            : pdfData
+        );
+
+        const pdf = await loadingTask.promise;
+
+        if (cancelled) {
+          await pdf.destroy();
+          return;
+        }
+
         const page = await pdf.getPage(1);
-
         const viewport = page.getViewport({ scale: 0.8 });
 
         const canvas = document.createElement("canvas");
@@ -48,15 +75,30 @@ const pdf = await pdfjsLib.getDocument({
           viewport,
         }).promise;
 
-        setCover(canvas.toDataURL("image/jpeg"));
-      } catch (err) {
-        console.log(err);
+        if (!cancelled) {
+          setCover(canvas.toDataURL("image/jpeg"));
+        }
+
+        canvas.width = 0;
+        canvas.height = 0;
+
+        page.cleanup();
+        await pdf.destroy();
+
+      } catch (error) {
+        if (!cancelled) {
+          console.log("PDF cover error:", error);
+        }
       }
     };
-if (bookId) {
-  loadCover();
-}
-  }, [pdfUrl]);
+
+    loadCover();
+
+    return () => {
+      cancelled = true;
+      loadingTask?.destroy();
+    };
+  }, [bookId, pdfUrl]);
 
   return (
     <img
@@ -183,24 +225,36 @@ const deleteAgent = async (id) => {
 );
 const fetchBooks = async () => {
   try {
-   const res = await api.get("/api/books");
+    // Internet OFF: Load books from IndexedDB
+    if (!navigator.onLine) {
+      const offlineBooks = await getOfflineCatalog();
+      setBooks(offlineBooks || []);
+      return;
+    }
+
+    // Internet ON: Load books from API
+    const res = await api.get("/api/books");
 
     if (res.data.success) {
-
       const sortedBooks = res.data.data.sort(
         (a, b) =>
-          new Date(b.createdAt) -
-          new Date(a.createdAt)
+          new Date(b.createdAt) - new Date(a.createdAt)
       );
 
       setBooks(sortedBooks);
-
     }
 
   } catch (error) {
-
     console.log("Book fetch error:", error);
 
+    // API fails: Try IndexedDB
+    try {
+      const offlineBooks = await getOfflineCatalog();
+      setBooks(offlineBooks || []);
+    } catch (offlineError) {
+      console.log("Offline catalog error:", offlineError);
+      setBooks([]);
+    }
   }
 };
 

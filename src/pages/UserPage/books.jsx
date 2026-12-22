@@ -1,93 +1,213 @@
 import API_BASE_URL from "../../config/api";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { FaEdit, FaTrash } from "react-icons/fa";
 import { FaCheck, FaTimes } from "react-icons/fa";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import useApiLoader from "../../hook/useApiLoader";
+import {
+  getOfflineCatalog,
+  saveOfflineCatalog,
+  getOfflineBook,
+} from "../../utils/offlineStorage";
 
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
+
+const generatePdfCover = async (pdfFile) => {
+  let loadingTask;
+  let canvas;
+
+  try {
+    const pdfData = new Uint8Array(await pdfFile.arrayBuffer());
+
+    loadingTask = pdfjsLib.getDocument({
+      data: pdfData,
+    });
+
+    const pdf = await loadingTask.promise;
+    const page = await pdf.getPage(1);
+
+    const originalViewport = page.getViewport({ scale: 1 });
+    const scale = Math.min(1, 400 / originalViewport.width);
+    const viewport = page.getViewport({ scale });
+
+    canvas = document.createElement("canvas");
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+
+    const context = canvas.getContext("2d");
+
+    await page.render({
+      canvasContext: context,
+      viewport,
+    }).promise;
+
+    const imageBlob = await new Promise((resolve, reject) => {
+      canvas.toBlob(
+        (blob) => {
+          if (blob) resolve(blob);
+          else reject(new Error("Cover generation failed"));
+        },
+        "image/jpeg",
+        0.75
+      );
+    });
+
+    page.cleanup();
+
+    return new File([imageBlob], "book-cover.jpg", {
+      type: "image/jpeg",
+    });
+  } finally {
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+
+    if (loadingTask) {
+      await loadingTask.destroy();
+    }
+  }
+};
  const API = `${API_BASE_URL}/api/books`;
 
-function PdfCover({ pdfUrl, bookId, title }) {
+function PdfCover({ bookId, title }) {
+  const imageRef = useRef(null);
+
   const [cover, setCover] = useState("");
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    let loadingTask;
     let cancelled = false;
+    let loadingTask = null;
+    let controller = null;
+    let objectUrl = "";
 
     const loadCover = async () => {
       try {
-       const finalPdfUrl = bookId
-  ? `${API_BASE_URL}/api/books/${bookId}/pdf`
-  : null;
+        // OFFLINE: Render first page from saved PDF
+        if (!navigator.onLine) {
+          const savedBook = await getOfflineBook(bookId);
 
-if (!finalPdfUrl) return;
+          if (!savedBook?.pdf || cancelled) {
+            throw new Error("Offline PDF not available");
+          }
 
-        loadingTask = pdfjsLib.getDocument({
-          url: finalPdfUrl,
-          withCredentials: true,
-          rangeChunkSize: 65536,
-          disableStream: true,
-          disableAutoFetch: true,
-        });
+          loadingTask = pdfjsLib.getDocument({
+            data: new Uint8Array(
+              await savedBook.pdf.arrayBuffer()
+            ),
+          });
 
-        const pdf = await loadingTask.promise;
+          const pdf = await loadingTask.promise;
+
+          if (cancelled) return;
+
+          const page = await pdf.getPage(1);
+          const viewport = page.getViewport({ scale: 0.5 });
+
+          const canvas = document.createElement("canvas");
+          const context = canvas.getContext("2d");
+
+          canvas.width = Math.ceil(viewport.width);
+          canvas.height = Math.ceil(viewport.height);
+
+          await page.render({
+            canvasContext: context,
+            viewport,
+          }).promise;
+
+          if (!cancelled) {
+            setCover(canvas.toDataURL("image/jpeg", 0.75));
+          }
+
+          page.cleanup();
+          canvas.width = 0;
+          canvas.height = 0;
+
+          return;
+        }
+
+        // ONLINE: Request only the small thumbnail
+        controller = new AbortController();
+
+        const response = await fetch(
+          `${API_BASE_URL}/api/books/${bookId}/cover`,
+          {
+            credentials: "include",
+            signal: controller.signal,
+          }
+        );
+
+        if (!response.ok) {
+          throw new Error("Thumbnail not available");
+        }
+
+        const blob = await response.blob();
 
         if (cancelled) return;
 
-        const page = await pdf.getPage(1);
+        objectUrl = URL.createObjectURL(blob);
+        setCover(objectUrl);
 
-        const viewport = page.getViewport({ scale: 0.5 });
-
-        const canvas = document.createElement("canvas");
-        const ctx = canvas.getContext("2d");
-
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-
-        await page.render({
-          canvasContext: ctx,
-          viewport,
-        }).promise;
-
-        if (!cancelled) {
-          setCover(canvas.toDataURL("image/jpeg", 0.75));
-        }
-
-        canvas.width = 0;
-        canvas.height = 0;
-        page.cleanup();
-      } catch (err) {
-        if (!cancelled) {
-          console.error("Cover generation error:", err);
+      } catch (error) {
+        if (!cancelled && error.name !== "AbortError") {
+          console.log("Cover loading:", error.message);
+          setFailed(true);
         }
       } finally {
         if (loadingTask) {
           await loadingTask.destroy();
+          loadingTask = null;
         }
       }
     };
 
-    if (bookId) {
-      loadCover();
+    if (!bookId) return;
+
+    // Start loading only when card approaches the viewport
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0].isIntersecting) {
+          observer.disconnect();
+          loadCover();
+        }
+      },
+      {
+        rootMargin: "300px",
+      }
+    );
+
+    if (imageRef.current) {
+      observer.observe(imageRef.current);
     }
 
     return () => {
       cancelled = true;
+      observer.disconnect();
+
+      if (controller) {
+        controller.abort();
+      }
 
       if (loadingTask) {
         loadingTask.destroy();
       }
+
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
     };
-  }, [pdfUrl, bookId]);
+  }, [bookId]);
 
   return (
     <img
-      src={cover || "/book1.jpg"}
+      ref={imageRef}
+      src={!failed && cover ? cover : "/book1.jpg"}
       alt={title}
+      loading="lazy"
       className="w-full h-full object-cover"
     />
   );
@@ -144,9 +264,12 @@ const handleUpdate = async () => {
     formData.append("subject", editBook.subject);
     formData.append("type", editBook.type);
 
-    if (newPdf) {
-      formData.append("file", newPdf);
-    }
+  if (newPdf) {
+  const coverFile = await generatePdfCover(newPdf);
+
+  formData.append("file", newPdf);
+  formData.append("img", coverFile);
+}
 
     const res = await execute(() =>
       fetch(`${API}/${editBook._id}`, {
@@ -165,7 +288,7 @@ const handleUpdate = async () => {
 
       setBooks(updated);
       setFilteredBooks(updated);
-
+await saveOfflineCatalog(updated);
       setEditBook(null);
       setNewPdf(null);
 
@@ -217,20 +340,40 @@ const handleDelete = async (id) => {
 useEffect(() => {
   const fetchBooks = async () => {
     try {
-      const res = await execute(() =>
-        fetch(`${API_BASE_URL}/api/books`, {
-  credentials: "include",
-})
-      );
+      let bookList = [];
 
-      const data = await res.json();
+      try {
+        if (!navigator.onLine) {
+          throw new Error("Offline mode");
+        }
 
-      if (data.success) {
-        setBooks(data.data);
-        setFilteredBooks(data.data);
+        const res = await execute(() =>
+          fetch(`${API_BASE_URL}/api/books`, {
+            credentials: "include",
+          })
+        );
+
+        const data = await res.json();
+
+        if (!data.success || !Array.isArray(data.data)) {
+          throw new Error("Invalid books response");
+        }
+
+        bookList = data.data;
+
+        await saveOfflineCatalog(bookList);
+      } catch (onlineError) {
+        console.log("Loading books from offline storage");
+
+        bookList = await getOfflineCatalog();
       }
+
+      setBooks(bookList);
+      setFilteredBooks(bookList);
     } catch (error) {
       console.log("Fetch Error:", error);
+      setBooks([]);
+      setFilteredBooks([]);
     }
   };
 
@@ -463,8 +606,7 @@ useEffect(() => {
             <div className="group-hover:scale-110 transition duration-700">
 
 <PdfCover
-  key={`${book._id}-${book.updatedAt || ""}`}
-  pdfUrl={book.fileUrl}
+  key={book._id}
   bookId={book._id}
   title={book.title}
 />
@@ -694,6 +836,20 @@ useEffect(() => {
             }
             className="w-full border rounded-xl p-3 focus:ring-2 focus:ring-blue-400 outline-none"
           />
+
+          {/* SUBJECT */}
+<input
+  type="text"
+  placeholder="Enter Subject"
+  value={editBook.subject || ""}
+  onChange={(e) =>
+    setEditBook({
+      ...editBook,
+      subject: e.target.value,
+    })
+  }
+  className="w-full border rounded-xl p-3 focus:ring-2 focus:ring-blue-400 outline-none"
+/>
 
           <input
   type="file"

@@ -4,7 +4,10 @@ import { useNavigate } from "react-router-dom";
 import { FaBook } from "react-icons/fa";
 import axios from "axios";
 import useApiLoader from "../../hook/useApiLoader";
-
+import {
+  saveOfflineCatalog,
+  getOfflineCatalog,
+} from "../../utils/offlineStorage";
 
 const sortClasses = (classes) => {
   const order = [
@@ -36,54 +39,75 @@ const Category = () => {
   const [data, setData] = useState([]);
   const [selectedBook, setSelectedBook] = useState(null);
 
- useEffect(() => {
+useEffect(() => {
+  const buildCategories = (books) => {
+    const grouped = {};
+
+    books.forEach((item) => {
+      if (!grouped[item.category]) {
+        grouped[item.category] = {
+          category: item.category,
+          icon:
+            item.category === "Navbodh"
+              ? "/nav.png"
+              : "/gyan.png",
+          books: [],
+        };
+      }
+
+      const existingBook = grouped[item.category].books.find(
+        (b) => b.title === item.title
+      );
+
+      if (existingBook) {
+        if (!existingBook.classes.includes(item.className)) {
+          existingBook.classes.push(item.className);
+        }
+
+        existingBook.classes = sortClasses(existingBook.classes);
+      } else {
+        grouped[item.category].books.push({
+          title: item.title,
+          subject: item.subject,
+          type: item.type,
+          classes: [item.className],
+        });
+      }
+    });
+
+    return Object.values(grouped);
+  };
+
   const fetchBooks = async () => {
     try {
+      if (!navigator.onLine) {
+        throw new Error("Offline mode");
+      }
+
       const res = await execute(() =>
-        axios.get(`${API_BASE_URL}/api/books`)
+        axios.get(`${API_BASE_URL}/api/books`, {
+          withCredentials: true,
+        })
       );
 
       const books = res.data.data;
 
-      const grouped = {};
+      if (!Array.isArray(books)) {
+        throw new Error("Invalid books response");
+      }
 
-      books.forEach((item) => {
-        if (!grouped[item.category]) {
-          grouped[item.category] = {
-            category: item.category,
-            icon:
-              item.category === "Navbodh"
-                ? "/nav.png"
-                : "/gyan.png",
-            books: [],
-          };
-        }
-
-        const existingBook = grouped[item.category].books.find(
-          (b) => b.title === item.title
-        );
-
-        if (existingBook) {
-          if (!existingBook.classes.includes(item.className)) {
-            existingBook.classes.push(item.className);
-          }
-
-          existingBook.classes = sortClasses(
-            existingBook.classes
-          );
-        } else {
-          grouped[item.category].books.push({
-            title: item.title,
-            subject: item.subject,
-            type: item.type,
-            classes: [item.className],
-          });
-        }
-      });
-
-      setData(Object.values(grouped));
+      await saveOfflineCatalog(books);
+      setData(buildCategories(books));
     } catch (err) {
-      console.log(err);
+      console.log("Loading offline categories:", err.message);
+
+      try {
+        const offlineBooks = await getOfflineCatalog();
+        setData(buildCategories(offlineBooks));
+      } catch (offlineError) {
+        console.error("Offline category loading failed:", offlineError);
+        setData([]);
+      }
     }
   };
 
@@ -237,12 +261,13 @@ const Category = () => {
                   <div
                     key={cls}
                     onClick={() =>
-                      navigate("/agent/classpage", {
-                        state: {
-                          className: cls,
-                          category: selectedBook.category,
-                        },
-                      })
+                  navigate("/agent/classpage", {
+  state: {
+    className: cls,
+    category: selectedBook.category,
+    bookTitle: selectedBook.title,
+  },
+})
                     }
                     className="
                       bg-[#faf8f5]

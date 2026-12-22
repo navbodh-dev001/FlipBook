@@ -1,10 +1,12 @@
-import User from '../models/Signup.js'
-import Agent from '../models/Agent.js'
-import bcrypt from 'bcryptjs'
-import jwt from "jsonwebtoken";
- //sign-------------------------------------------------------------------------------------------
 
-//login---------------------------------------------------------------------------------
+import User from '../models/Signup.js';
+import Agent from '../models/Agent.js';
+import bcrypt from 'bcryptjs';
+import jwt from "jsonwebtoken";
+
+// =====================================
+// LOGIN
+// =====================================
 
 export const login = async (req, res) => {
   try {
@@ -62,19 +64,18 @@ export const login = async (req, res) => {
       );
 
       res.cookie("flipbook_token", token, {
-  httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite:
-    process.env.NODE_ENV === "production"
-      ? "none"
-      : "lax",
-  path: "/",
-});
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite:
+          process.env.NODE_ENV === "production"
+            ? "none"
+            : "lax",
+        path: "/",
+      });
 
       return res.status(200).json({
         success: true,
         role: "agent",
-
         message: "Agent Login Successful",
       });
     }
@@ -109,19 +110,20 @@ export const login = async (req, res) => {
       },
       process.env.JWT_SECRET
     );
-res.cookie("flipbook_token", token, {
-  httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite:
-    process.env.NODE_ENV === "production"
-      ? "none"
-      : "lax",
-  path: "/",
-});
+
+    res.cookie("flipbook_token", token, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite:
+        process.env.NODE_ENV === "production"
+          ? "none"
+          : "lax",
+      path: "/",
+    });
+
     return res.status(200).json({
       success: true,
       role: user.role,
-
       message: "Login Successful",
       user: {
         id: user._id,
@@ -139,7 +141,31 @@ res.cookie("flipbook_token", token, {
   }
 };
 
-/*agentlogin------------------------------------------------------------------*/
+// =====================================
+// LOGOUT
+// =====================================
+
+export const logout = (req, res) => {
+  res.clearCookie("flipbook_token", {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite:
+      process.env.NODE_ENV === "production"
+        ? "none"
+        : "lax",
+    path: "/",
+  });
+
+  return res.status(200).json({
+    success: true,
+    message: "Logout successful",
+  });
+};
+
+// =====================================
+// AGENT SIGNUP
+// =====================================
+
 export const agentsignup = async (req, res) => {
   try {
     const {
@@ -190,22 +216,33 @@ export const agentsignup = async (req, res) => {
     });
   }
 };
-/*get agent data----------------------*/
+
+// =====================================
+// GET AGENTS
+// =====================================
+
 export const getAgents = async (req, res) => {
   try {
-    const agents = await Agent.find();
+    const agents = await Agent.find().select(
+      "-password -confirmpassword"
+    );
 
     res.status(200).json({
       success: true,
       agents,
     });
+
   } catch (error) {
     res.status(500).json({
       message: error.message,
     });
   }
 };
-/*agent update-------------------------------*/
+
+// =====================================
+// UPDATE AGENT
+// =====================================
+
 export const agentupdate = async (req, res) => {
   try {
     const { id } = req.params;
@@ -219,10 +256,14 @@ export const agentupdate = async (req, res) => {
       });
     }
 
-    // only update password + status
     const updateData = {};
+
     if (req.body.NewPassword) {
-      const hashedPassword = await bcrypt.hash(req.body.NewPassword, 10);
+      const hashedPassword = await bcrypt.hash(
+        req.body.NewPassword,
+        10
+      );
+
       updateData.password = hashedPassword;
     }
 
@@ -249,7 +290,11 @@ export const agentupdate = async (req, res) => {
     });
   }
 };
-/*Delete agent ----------------------------------*/
+
+// =====================================
+// DELETE AGENT
+// =====================================
+
 export const deleteAgent = async (req, res) => {
   try {
     const { id } = req.params;

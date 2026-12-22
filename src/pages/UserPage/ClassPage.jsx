@@ -3,6 +3,11 @@ import React, { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import api from "../../config/axios";
+import {
+  getOfflineCatalog,
+  getOfflineBook,
+} from "../../utils/offlineStorage";
+
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
@@ -11,14 +16,18 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 // =====================
 // PDF COVER GENERATOR
 // =====================
-const getPdfCover = async (pdfUrl) => {
+const getPdfCover = async (pdfSource, isOffline = false) => {
   try {
-    const pdf = await pdfjsLib.getDocument({
-  url: pdfUrl,
-  withCredentials: true,
-}).promise;
-    const page = await pdf.getPage(1);
+    const pdf = await pdfjsLib.getDocument(
+      isOffline
+        ? { data: new Uint8Array(await pdfSource.arrayBuffer()) }
+        : {
+            url: pdfSource,
+            withCredentials: true,
+          }
+    ).promise;
 
+    const page = await pdf.getPage(1);
     const viewport = page.getViewport({ scale: 0.7 });
 
     const canvas = document.createElement("canvas");
@@ -32,9 +41,12 @@ const getPdfCover = async (pdfUrl) => {
       viewport,
     }).promise;
 
-    return canvas.toDataURL("image/jpeg");
+    const cover = canvas.toDataURL("image/jpeg");
+    await pdf.destroy();
+
+    return cover;
   } catch (err) {
-    console.log(err);
+    console.log("PDF cover error:", err);
     return "/default.jpg";
   }
 };
@@ -43,7 +55,7 @@ const ClassPage = () => {
   const location = useLocation();
   const navigate = useNavigate();
 
-  const { className, category } = location.state || {};
+  const { className, category, bookTitle } = location.state || {};
 
   const [mongoBooks, setMongoBooks] = useState([]);
   const [covers, setCovers] = useState({});
@@ -57,21 +69,38 @@ useEffect(() => {
     try {
       setLoading(true);
 
-      const res = await api.get("/api/books");
+      let books = [];
 
-      const filtered = res.data.data.filter(
-        (item) =>
-          item.category === category &&
-          item.className === className
-      );
+      try {
+        if (!navigator.onLine) {
+          throw new Error("Offline mode");
+        }
+
+        const res = await api.get("/api/books");
+        books = res.data.data;
+
+        if (!Array.isArray(books)) {
+          throw new Error("Invalid books response");
+        }
+      } catch (onlineError) {
+        console.log("Loading books from offline storage");
+
+        books = await getOfflineCatalog();
+      }
+
+      const filtered = books.filter(
+  (item) =>
+    item.category?.trim() === category?.trim() &&
+    item.className?.trim() === className?.trim() &&
+    item.title?.trim().toLowerCase() ===
+      bookTitle?.trim().toLowerCase()
+);
 
       if (cancelled) return;
 
-      // Show books immediately
       setMongoBooks(filtered);
       setLoading(false);
 
-      // Generate PDF covers in background
       for (const book of filtered) {
         if (cancelled) return;
 
@@ -83,22 +112,30 @@ useEffect(() => {
           continue;
         }
 
-       const pdfUrl =
-  book.fileUrl ||
-  `${API_BASE_URL}/api/books/${book._id}/pdf`;
+        let cover;
 
-const cover = await getPdfCover(pdfUrl);
+        if (!navigator.onLine) {
+          const savedBook = await getOfflineBook(book._id);
 
-if (cancelled) return;
+          if (savedBook?.pdf) {
+            cover = await getPdfCover(savedBook.pdf, true);
+          } else {
+            cover = "/default.jpg";
+          }
+        } else {
+          const pdfUrl = `${API_BASE_URL}/api/books/${book._id}/pdf`;
+          cover = await getPdfCover(pdfUrl);
+        }
 
-setCovers((prev) => ({
-  ...prev,
-  [book._id]: cover,
-}));
+        if (cancelled) return;
+
+        setCovers((prev) => ({
+          ...prev,
+          [book._id]: cover,
+        }));
       }
-
     } catch (error) {
-      console.log(error);
+      console.log("ClassPage loading error:", error);
     } finally {
       if (!cancelled) {
         setLoading(false);
@@ -113,8 +150,7 @@ setCovers((prev) => ({
   return () => {
     cancelled = true;
   };
-
-}, [category, className]);
+}, [category, className, bookTitle]);
 
 
   return (

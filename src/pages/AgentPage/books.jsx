@@ -1,139 +1,295 @@
+
 import API_BASE_URL from "../../config/api";
-import React, { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import React, { useEffect, useState, useRef } from "react";
 import useApiLoader from "../../hook/useApiLoader";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+
+import {
+  getOfflineCatalog,
+  saveOfflineCatalog,
+  getOfflineBook,
+} from "../../utils/offlineStorage";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
 // ===================== PDF COVER =====================
 function PdfCover({ bookId, title }) {
+  const imageRef = useRef(null);
+
   const [cover, setCover] = useState("");
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    let isMounted = true;
+    let cancelled = false;
+    let loadingTask = null;
+    let controller = null;
+    let objectUrl = "";
 
     const loadCover = async () => {
       try {
-        setCover("");
+        // OFFLINE: Render from saved PDF
+        if (!navigator.onLine) {
+          const savedBook = await getOfflineBook(bookId);
 
-        const pdfUrl = bookId
-  ? `${API_BASE_URL}/api/books/${bookId}/pdf`
-  : null;
+          if (!savedBook?.pdf || cancelled) {
+            throw new Error("Offline PDF not available");
+          }
 
-if (!pdfUrl) return;
+          loadingTask = pdfjsLib.getDocument({
+            data: new Uint8Array(
+              await savedBook.pdf.arrayBuffer()
+            ),
+          });
 
-const pdf = await pdfjsLib.getDocument({
-  url: pdfUrl,
-  withCredentials: true,
-  rangeChunkSize: 65536,
-  disableStream: true,
-  disableAutoFetch: true,
-}).promise;
-        const page = await pdf.getPage(1);
+          const pdf = await loadingTask.promise;
 
-        const viewport = page.getViewport({ scale: 0.5 });
+          if (cancelled) return;
 
-        const canvas = document.createElement("canvas");
-        const ctx = canvas.getContext("2d");
+          const page = await pdf.getPage(1);
+          const viewport = page.getViewport({ scale: 0.5 });
 
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
+          const canvas = document.createElement("canvas");
+          const context = canvas.getContext("2d");
 
-        await page.render({ canvasContext: ctx, viewport }).promise;
+          canvas.width = Math.ceil(viewport.width);
+          canvas.height = Math.ceil(viewport.height);
 
-        if (isMounted) {
-          setCover(canvas.toDataURL("image/jpeg"));
+          await page.render({
+            canvasContext: context,
+            viewport,
+          }).promise;
+
+          if (!cancelled) {
+            setCover(canvas.toDataURL("image/jpeg", 0.75));
+          }
+
+          page.cleanup();
+          canvas.width = 0;
+          canvas.height = 0;
+
+          return;
         }
-      } catch (err) {
-        console.log(err);
+
+        // ONLINE: Only thumbnail request
+        controller = new AbortController();
+
+        const response = await fetch(
+          `${API_BASE_URL}/api/books/${bookId}/cover`,
+          {
+            credentials: "include",
+            signal: controller.signal,
+          }
+        );
+
+        if (!response.ok) {
+          throw new Error("Thumbnail not available");
+        }
+
+        const blob = await response.blob();
+
+        if (cancelled) return;
+
+        objectUrl = URL.createObjectURL(blob);
+        setCover(objectUrl);
+
+      } catch (error) {
+        if (!cancelled && error.name !== "AbortError") {
+          console.error("Cover loading error:", error);
+          setFailed(true);
+        }
+      } finally {
+        if (loadingTask) {
+          await loadingTask.destroy();
+          loadingTask = null;
+        }
       }
     };
 
-    if (bookId) loadCover();
+    if (!bookId) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0].isIntersecting) {
+          observer.disconnect();
+          loadCover();
+        }
+      },
+      {
+        rootMargin: "300px",
+      }
+    );
+
+    if (imageRef.current) {
+      observer.observe(imageRef.current);
+    }
 
     return () => {
-      isMounted = false;
+      cancelled = true;
+      observer.disconnect();
+
+      if (controller) {
+        controller.abort();
+      }
+
+      if (loadingTask) {
+        loadingTask.destroy();
+      }
+
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
     };
   }, [bookId]);
 
   return (
     <img
-      src={cover || "/book1.jpg"}
+      ref={imageRef}
+      src={!failed && cover ? cover : "/book1.jpg"}
       alt={title}
+      loading="lazy"
       className="w-full h-full object-cover"
     />
   );
 }
 
+// ===================== BOOKS COMPONENT =====================
 const Books = () => {
-  const navigate = useNavigate();
   const { execute } = useApiLoader();
 
   const [books, setBooks] = useState([]);
   const [filteredBooks, setFilteredBooks] = useState([]);
 
-  // filters
+  // FILTER STATES
   const [category, setCategory] = useState("");
   const [selectedBook, setSelectedBook] = useState("");
   const [className, setClassName] = useState("");
   const [type, setType] = useState("");
   const [subject, setSubject] = useState("");
 
-  const subjects = [...new Set(books.map((b) => b.subject).filter(Boolean))];
+  // SUBJECT LIST
+  const subjects = [
+    ...new Set(
+      books.map((book) => book.subject).filter(Boolean)
+    ),
+  ];
 
+  // BOOKS BY CATEGORY
   const booksByCategory = {
-    Navbodh: ["Buddy", "Little Champ"],
+    Navbodh: ["Buddy", "Little Lamp"],
     Gyanbodh: ["Deep Dives", "Learning Bee"],
   };
 
   // ================= FETCH BOOKS =================
   useEffect(() => {
+    let cancelled = false;
+
     const fetchBooks = async () => {
       try {
-        const res = await execute(() =>
-          fetch(`${API_BASE_URL}/api/books`)
-        );
+        let bookList = [];
 
-        const data = await res.json();
+        if (navigator.onLine) {
+          const res = await execute(() =>
+            fetch(`${API_BASE_URL}/api/books`, {
+              credentials: "include",
+            })
+          );
 
-        if (data.success) {
-          setBooks(data.data);
-          setFilteredBooks(data.data);
+          if (!res.ok) {
+            throw new Error(`API Error: ${res.status}`);
+          }
+
+          const data = await res.json();
+
+          bookList = Array.isArray(data.data)
+            ? data.data
+            : [];
+
+          await saveOfflineCatalog(bookList);
+        } else {
+          bookList = await getOfflineCatalog();
         }
-      } catch (err) {
-        console.log(err);
+
+        if (!Array.isArray(bookList)) {
+          bookList = [];
+        }
+
+        if (!cancelled) {
+          setBooks(bookList);
+          setFilteredBooks(bookList);
+        }
+      } catch (error) {
+        console.error("Books loading error:", error);
+
+        try {
+          const offlineBooks = await getOfflineCatalog();
+
+          if (!cancelled) {
+            const safeBooks = Array.isArray(offlineBooks)
+              ? offlineBooks
+              : [];
+
+            setBooks(safeBooks);
+            setFilteredBooks(safeBooks);
+          }
+        } catch (offlineError) {
+          console.error("Offline catalog error:", offlineError);
+
+          if (!cancelled) {
+            setBooks([]);
+            setFilteredBooks([]);
+          }
+        }
       }
     };
 
     fetchBooks();
-  }, []);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [execute]);
 
   // ================= SEARCH FILTER =================
   const handleSearch = () => {
     const result = books.filter((book) => {
       return (
         (category === "" ||
-          book.category?.toLowerCase() === category.toLowerCase()) &&
+          book.category?.trim().toLowerCase() ===
+            category.trim().toLowerCase()) &&
 
         (selectedBook === "" ||
-          book.title?.toLowerCase() === selectedBook.toLowerCase()) &&
+          book.title?.trim().toLowerCase() ===
+            selectedBook.trim().toLowerCase()) &&
 
         (className === "" ||
-          book.className?.toLowerCase() === className.toLowerCase()) &&
+          book.className?.trim().toLowerCase() ===
+            className.trim().toLowerCase()) &&
 
         (type === "" ||
-          book.type?.toLowerCase() === type.toLowerCase()) &&
+          book.type?.trim().toLowerCase() ===
+            type.trim().toLowerCase()) &&
 
         (subject === "" ||
-          book.subject?.toLowerCase() === subject.toLowerCase())
+          book.subject?.trim().toLowerCase() ===
+            subject.trim().toLowerCase())
       );
     });
 
     setFilteredBooks(result);
   };
 
+  // ================= RESET FILTERS =================
+  const handleReset = () => {
+    setCategory("");
+    setSelectedBook("");
+    setClassName("");
+    setType("");
+    setSubject("");
+    setFilteredBooks(books);
+  };
+
+  // ================= UI =================
   return (
     <div className="min-h-screen mt-[40%] lg:mt-[4%] sm:mt-[5%] bg-[#EFE6DD] px-4 py-10">
 
@@ -164,7 +320,7 @@ const Books = () => {
             <option value="Gyanbodh">Gyanbodh</option>
           </select>
 
-          {/* BOOK */}
+          {/* BOOK NAME */}
           <select
             value={selectedBook}
             onChange={(e) => setSelectedBook(e.target.value)}
@@ -172,6 +328,7 @@ const Books = () => {
             className="border px-4 py-3 rounded-xl"
           >
             <option value="">Book Name</option>
+
             {category &&
               booksByCategory[category]?.map((item) => (
                 <option key={item} value={item}>
@@ -182,13 +339,14 @@ const Books = () => {
 
           {/* CLASS */}
           <select
+            value={className}
             onChange={(e) => setClassName(e.target.value)}
             className="border px-4 py-3 rounded-xl"
           >
             <option value="">Class</option>
-            <option value="Class 1">Nursery</option>
-            <option value="Class 1">UKG</option>
-            <option value="Class 1">LKG</option>
+            <option value="Nursery">Nursery</option>
+            <option value="UKG">UKG</option>
+            <option value="LKG">LKG</option>
             <option value="Class 1">Class 1</option>
             <option value="Class 2">Class 2</option>
             <option value="Class 3">Class 3</option>
@@ -203,6 +361,7 @@ const Books = () => {
 
           {/* TYPE */}
           <select
+            value={type}
             onChange={(e) => setType(e.target.value)}
             className="border px-4 py-3 rounded-xl"
           >
@@ -213,29 +372,39 @@ const Books = () => {
 
           {/* SUBJECT */}
           <select
+            value={subject}
             onChange={(e) => setSubject(e.target.value)}
             className="border px-4 py-3 rounded-xl"
           >
             <option value="">Subject</option>
-            {subjects.map((s, i) => (
-              <option key={i} value={s}>
-                {s}
+
+            {subjects.map((item, index) => (
+              <option key={index} value={item}>
+                {item}
               </option>
             ))}
           </select>
 
         </div>
 
-        {/* SEARCH BUTTON */}
-        <div className="flex justify-center mt-6">
+        {/* BUTTONS */}
+        <div className="flex justify-center gap-4 mt-6">
+
           <button
             onClick={handleSearch}
             className="bg-[#572C10] text-white px-10 py-3 rounded-xl font-semibold"
           >
             Search
           </button>
-        </div>
 
+          <button
+            onClick={handleReset}
+            className="bg-gray-500 text-white px-8 py-3 rounded-xl font-semibold"
+          >
+            Reset
+          </button>
+
+        </div>
       </div>
 
       {/* BOOK GRID */}
@@ -252,34 +421,44 @@ const Books = () => {
 
                 {/* COVER */}
                 <div className="h-64">
-                  <PdfCover bookId={book._id} title={book.title} />
+                  <PdfCover
+                    bookId={book._id}
+                    title={book.title}
+                  />
                 </div>
 
-                {/* INFO */}
+                {/* BOOK INFORMATION */}
                 <div className="p-5">
+
                   <h2 className="text-xl font-bold text-[#572C10]">
                     {book.title}
                   </h2>
 
-                  <p className="text-sm mt-2">{book.subject}</p>
+                  <p className="text-sm mt-2">
+                    {book.subject}
+                  </p>
 
                   <div className="flex flex-wrap gap-2 mt-3">
+
                     <span className="text-xs bg-gray-100 px-3 py-1 rounded-full">
                       {book.category}
                     </span>
+
                     <span className="text-xs bg-gray-100 px-3 py-1 rounded-full">
                       {book.className}
                     </span>
+
                     <span className="text-xs bg-gray-100 px-3 py-1 rounded-full">
                       {book.type}
                     </span>
+
                   </div>
 
                   <p className="text-sm mt-3 line-clamp-2">
                     {book.description}
                   </p>
-                </div>
 
+                </div>
               </div>
             ))}
 
@@ -291,7 +470,6 @@ const Books = () => {
         )}
 
       </div>
-
     </div>
   );
 };

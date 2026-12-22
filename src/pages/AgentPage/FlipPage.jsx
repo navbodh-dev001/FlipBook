@@ -6,6 +6,10 @@ import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
 import API_BASE_URL from "../../config/api";
+
+import { getOfflineBook } from "../../utils/offlineStorage";
+
+
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
 function FlipPage() {
@@ -152,95 +156,116 @@ return Math.min(2, Math.max(0.8, next));
   };
 
   // FAST AWS S3 PDF LOADING
-  const loadPDF = async (isCancelled) => {
-    try {
-      if (!pdf) {
-        setError("PDF URL not found");
-        setPdfLoading(false);
-        return;
+ const loadPDF = async (isCancelled) => {
+  try {
+    if (!selectedBook?._id) {
+      setError("Book not found");
+      setPdfLoading(false);
+      return;
+    }
+
+    setPdfLoading(true);
+    setError("");
+    setPages([]);
+    setCurrentPage(0);
+    setTotalPages(0);
+
+    let pdfSource;
+
+    // OFFLINE: IndexedDB se PDF load
+    if (!navigator.onLine) {
+      const savedBook = await getOfflineBook(selectedBook._id);
+
+      if (!savedBook?.pdf) {
+        throw new Error(
+          "This book is not saved offline. Please connect to internet and sync."
+        );
       }
 
-      setPdfLoading(true);
-      setError("");
-      setPages([]);
-      setCurrentPage(0);
-      setTotalPages(0);
-
-      const loadingTask = pdfjsLib.getDocument({
+      pdfSource = {
+        data: new Uint8Array(
+          await savedBook.pdf.arrayBuffer()
+        ),
+      };
+    } else {
+      // ONLINE: Backend se secure PDF load
+      pdfSource = {
         url: pdf,
         withCredentials: true,
         rangeChunkSize: 65536,
         disableStream: true,
         disableAutoFetch: true,
-      });
+      };
+    }
 
-      pdfTaskRef.current = loadingTask;
+    if (isCancelled()) return;
 
-      const pdfDoc = await loadingTask.promise;
+    const loadingTask = pdfjsLib.getDocument(pdfSource);
 
+    pdfTaskRef.current = loadingTask;
+
+    const pdfDoc = await loadingTask.promise;
+
+    if (isCancelled()) return;
+
+    const total = Math.min(pdfDoc.numPages, 30);
+
+    if (total < 2) {
+      throw new Error("PDF must have at least 2 pages");
+    }
+
+    setTotalPages(total);
+    setPages(Array(total).fill(null));
+
+    const firstPage = await renderPDFPage(
+      pdfDoc,
+      1,
+      isCancelled
+    );
+
+    if (isCancelled()) return;
+
+    setPages((prev) => {
+      const updated = [...prev];
+      updated[0] = firstPage;
+      return updated;
+    });
+
+    setPdfLoading(false);
+
+    for (let i = 2; i <= total; i++) {
       if (isCancelled()) return;
 
-      const total = Math.min(pdfDoc.numPages, 30);
+      try {
+        const pageImage = await renderPDFPage(
+          pdfDoc,
+          i,
+          isCancelled
+        );
 
-      if (total < 2) {
-        throw new Error("PDF must have at least 2 pages");
-      }
-
-      setTotalPages(total);
-      setPages(Array(total).fill(null));
-
-      // RENDER FIRST PAGE
-      const firstPage = await renderPDFPage(
-        pdfDoc,
-        1,
-        isCancelled
-      );
-
-      if (isCancelled()) return;
-
-      setPages((prev) => {
-        const updated = [...prev];
-        updated[0] = firstPage;
-        return updated;
-      });
-
-      // SHOW BOOK AFTER FIRST PAGE
-      setPdfLoading(false);
-
-      // RENDER REMAINING PAGES IN BACKGROUND
-      for (let i = 2; i <= total; i++) {
         if (isCancelled()) return;
 
-        try {
-          const pageImage = await renderPDFPage(
-            pdfDoc,
-            i,
-            isCancelled
-          );
-
-          if (isCancelled()) return;
-
-          setPages((prev) => {
-            const updated = [...prev];
-            updated[i - 1] = pageImage;
-            return updated;
-          });
-        } catch (pageError) {
-          if (isCancelled() || pageError.name === "AbortError") {
-            return;
-          }
-
-          console.error(`Page ${i} error:`, pageError);
+        setPages((prev) => {
+          const updated = [...prev];
+          updated[i - 1] = pageImage;
+          return updated;
+        });
+      } catch (pageError) {
+        if (isCancelled() || pageError.name === "AbortError") {
+          return;
         }
-      }
-    } catch (err) {
-      if (isCancelled() || err.name === "AbortError") return;
 
-      console.error("PDF Loading Error:", err);
-      setError(err.message || "Unable to load PDF");
-      setPdfLoading(false);
+        console.error(`Page ${i} error:`, pageError);
+      }
     }
-  };
+  } catch (err) {
+    if (isCancelled() || err.name === "AbortError") return;
+
+    console.error("PDF Loading Error:", err);
+    setError(err.message || "Unable to load PDF");
+    setPdfLoading(false);
+  }
+};
 
   // LOAD PDF WITH SAFE WORKER CLEANUP
   useEffect(() => {

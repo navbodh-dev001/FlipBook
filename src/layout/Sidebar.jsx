@@ -11,17 +11,25 @@ import {
 } from "react-icons/fa";
 
 import { MdConfirmationNumber } from "react-icons/md";
-
+import api from "../config/axios";
 const Sidebar = ({ open, setOpen }) => {
   const navigate = useNavigate();
 
-  const handleLogout = () => {
+const handleLogout = async () => {
+  try {
+    if (navigator.onLine) {
+      await api.post("/api/books/logout");
+    }
+  } catch (error) {
+    console.error("Logout error:", error);
+  } finally {
     localStorage.removeItem("isLoggedIn");
     localStorage.removeItem("role");
+    localStorage.removeItem("agentName");
 
     navigate("/", { replace: true });
   }
-
+};
   const handleNavigate = (path, state = {}) => {
     navigate(path, { state });
 
