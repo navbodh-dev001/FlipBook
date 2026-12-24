@@ -226,30 +226,47 @@ const Books = () => {
   Gyanbodh: ["Deep Dives", "Learning Bee"],
 };
   const totalBooks = books.length;
-const subjects = [...new Set(books.map((b) => b.subject).filter(Boolean))];
-  const [category, setCategory] = useState("");
-  const [selectedBook, setSelectedBook] = useState("");
-  const [className, setClassName] = useState("");
-  const [type, setType] = useState("");
-  const [subject, setSubject] = useState("");
-  const [search, setSearch] = useState("");
+const [category, setCategory] = useState("");
+const [selectedBook, setSelectedBook] = useState("");
+const [className, setClassName] = useState("");
+const [type, setType] = useState("");
+const [subject, setSubject] = useState("");
+const [search, setSearch] = useState("");
 const [editBook, setEditBook] = useState(null);
 const [newPdf, setNewPdf] = useState(null);
-  const getBookClasses = (book) => {
-    if (Array.isArray(book.classNames) && book.classNames.length > 0) {
-      return book.classNames;
-    }
 
-    if (typeof book.className === "string" && book.className.trim()) {
-      return book.className
-        .split(",")
-        .map((item) => item.trim())
-        .filter(Boolean);
-    }
+// Dynamic Subjects
+const subjects = [
+  ...new Set(
+    books
+      .filter((book) =>
+        (category === "" ||
+          book.category?.trim().toLowerCase() ===
+            category.trim().toLowerCase()) &&
+        (selectedBook === "" ||
+          book.title?.trim().toLowerCase() ===
+            selectedBook.trim().toLowerCase())
+      )
+      .map((book) => book.subject?.trim())
+      .filter(Boolean)
+  ),
+];
 
-    return [];
-  };
+// Get Book Classes
+const getBookClasses = (book) => {
+  if (Array.isArray(book.classNames) && book.classNames.length > 0) {
+    return book.classNames;
+  }
 
+  if (typeof book.className === "string" && book.className.trim()) {
+    return book.className
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+
+  return [];
+};
 
 const handleUpdate = async () => {
   if (!editBook?._id) return;
@@ -379,6 +396,28 @@ useEffect(() => {
 
   fetchBooks();
 }, []);
+
+const availableSubjects = [
+  ...new Set(
+    books
+      .filter((book) =>
+        (category === "" ||
+          book.category?.trim().toLowerCase() ===
+            category.trim().toLowerCase()) &&
+        (selectedBook === "" ||
+          book.title?.trim().toLowerCase() ===
+            selectedBook.trim().toLowerCase()) &&
+        (className === "" ||
+          book.className?.trim().toLowerCase() ===
+            className.trim().toLowerCase()) &&
+        (type === "" ||
+          book.type?.trim().toLowerCase() ===
+            type.trim().toLowerCase())
+      )
+      .map((book) => book.subject?.trim())
+      .filter(Boolean)
+  ),
+];
   // search logic
   const handleSearch = () => {
   const result = books.filter((book) => {
@@ -530,17 +569,18 @@ useEffect(() => {
       </select>
 
       {/* SUBJECT */}
-      <select
-        className="bg-white border border-[#572C10]/30 px-4 py-3 rounded-xl shadow-sm focus:ring-2 focus:ring-[#572C10] outline-none sm:col-span-2 md:col-span-1"
-        onChange={(e) => setSubject(e.target.value)}
-      >
-        <option value="">Subject</option>
-        {subjects.map((s, i) => (
-          <option key={i} value={s}>
-            {s}
-          </option>
-        ))}
-      </select>
+    <select
+  value={subject}
+  className="bg-white border border-[#572C10]/30 px-4 py-3 rounded-xl shadow-sm focus:ring-2 focus:ring-[#572C10] outline-none sm:col-span-2 md:col-span-1"
+  onChange={(e) => setSubject(e.target.value)}
+>
+  <option value="">Subject</option>
+  {subjects.map((s, i) => (
+    <option key={i} value={s}>
+      {s}
+    </option>
+  ))}
+</select>
 
     </div>
   </div>

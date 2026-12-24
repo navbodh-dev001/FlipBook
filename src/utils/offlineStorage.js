@@ -1,10 +1,13 @@
 
 const DB_NAME = "FlipBookOfflineDB";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 const BOOKS_STORE = "books";
 const CATALOG_STORE = "catalog";
 const AUTH_STORE = "offlineAuth";
+
+const OFFLINE_VALIDITY_DAYS = 7;
+const PBKDF2_ITERATIONS = 310000;
 
 // ===============================
 // OPEN INDEXED DB
@@ -16,32 +19,54 @@ const openDB = () => {
     request.onupgradeneeded = (event) => {
       const db = event.target.result;
 
-      // Store actual PDF files
       if (!db.objectStoreNames.contains(BOOKS_STORE)) {
-        db.createObjectStore(BOOKS_STORE, {
-          keyPath: "id",
-        });
+        db.createObjectStore(BOOKS_STORE, { keyPath: "id" });
       }
 
-      // Store book details and categories
       if (!db.objectStoreNames.contains(CATALOG_STORE)) {
-        db.createObjectStore(CATALOG_STORE, {
-          keyPath: "id",
-        });
+        db.createObjectStore(CATALOG_STORE, { keyPath: "id" });
       }
 
-      // Store offline login authorization
       if (!db.objectStoreNames.contains(AUTH_STORE)) {
-        db.createObjectStore(AUTH_STORE, {
-          keyPath: "id",
-        });
+        db.createObjectStore(AUTH_STORE, { keyPath: "id" });
       }
     };
 
     request.onsuccess = () => resolve(request.result);
-
     request.onerror = () => reject(request.error);
   });
+};
+
+// ===============================
+// PASSWORD HASH USING WEB CRYPTO
+// ===============================
+const derivePasswordHash = async (password, salt) => {
+  if (!window.crypto?.subtle) {
+    throw new Error("Secure browser connection required for offline login.");
+  }
+
+  const encoder = new TextEncoder();
+
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+
+  const derivedBits = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt: new Uint8Array(salt),
+      iterations: PBKDF2_ITERATIONS,
+      hash: "SHA-256",
+    },
+    keyMaterial,
+    256
+  );
+
+  return Array.from(new Uint8Array(derivedBits));
 };
 
 // ===============================
@@ -79,10 +104,7 @@ export const saveOfflineCatalog = async (books = []) => {
 
     transaction.onabort = () => {
       db.close();
-      reject(
-        transaction.error ||
-        new Error("Offline catalog save was aborted.")
-      );
+      reject(transaction.error || new Error("Offline catalog save aborted."));
     };
   });
 };
@@ -131,15 +153,13 @@ export const saveOfflineBook = async (bookId, pdfBlob, bookInfo = {}) => {
     };
 
     transaction.onerror = () => {
-      const error = transaction.error;
       db.close();
-      reject(error);
+      reject(transaction.error);
     };
 
     transaction.onabort = () => {
-      const error = transaction.error;
       db.close();
-      reject(error || new Error("Offline PDF save was aborted."));
+      reject(transaction.error || new Error("Offline PDF save aborted."));
     };
   });
 };
@@ -219,17 +239,39 @@ export const deleteOfflineBook = async (bookId) => {
 // ===============================
 // SAVE OFFLINE AUTHORIZATION
 // ===============================
-export const saveOfflineAuth = async (authData) => {
+export const saveOfflineAuth = async ({ role, username, password }) => {
+  if (!role || !username || !password) {
+    throw new Error("Offline login details are incomplete.");
+  }
+
+  const normalizedUsername = username.trim().toLowerCase();
+
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+
+  const passwordHash = await derivePasswordHash(password, salt);
+
+  const activatedAt = new Date();
+  const expiresAt = new Date(
+    activatedAt.getTime() +
+    OFFLINE_VALIDITY_DAYS * 24 * 60 * 60 * 1000
+  );
+
+  const authData = {
+    id: `${role}_${normalizedUsername}`,
+    role,
+    username: normalizedUsername,
+    salt: Array.from(salt),
+    passwordHash,
+    activatedAt: activatedAt.toISOString(),
+    expiresAt: expiresAt.toISOString(),
+  };
+
   const db = await openDB();
 
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(AUTH_STORE, "readwrite");
 
-    transaction.objectStore(AUTH_STORE).put({
-      ...authData,
-      id: `${authData.role}_${authData.username.toLowerCase()}`,
-      activatedAt: new Date().toISOString(),
-    });
+    transaction.objectStore(AUTH_STORE).put(authData);
 
     transaction.oncomplete = () => {
       db.close();
@@ -243,7 +285,7 @@ export const saveOfflineAuth = async (authData) => {
 
     transaction.onabort = () => {
       db.close();
-      reject(transaction.error);
+      reject(transaction.error || new Error("Offline authorization save failed."));
     };
   });
 };
@@ -255,7 +297,8 @@ export const getOfflineAuth = async (role, username) => {
   const db = await openDB();
 
   return new Promise((resolve, reject) => {
-    const id = `${role}_${username.toLowerCase()}`;
+    const id = `${role}_${username.trim().toLowerCase()}`;
+
     const transaction = db.transaction(AUTH_STORE, "readonly");
     const request = transaction.objectStore(AUTH_STORE).get(id);
 
@@ -269,4 +312,65 @@ export const getOfflineAuth = async (role, username) => {
       reject(request.error);
     };
   });
+};
+
+// ===============================
+// VERIFY OFFLINE LOGIN
+// ===============================
+export const verifyOfflineAuth = async (role, username, password) => {
+  try {
+    const auth = await getOfflineAuth(role, username);
+
+    if (!auth) {
+      return {
+        success: false,
+        message: "No previous online login found on this device.",
+      };
+    }
+
+    if (new Date(auth.expiresAt).getTime() <= Date.now()) {
+      return {
+        success: false,
+        message: "Offline login expired. Please connect to internet and login again.",
+      };
+    }
+
+    const enteredHash = await derivePasswordHash(
+      password,
+      auth.salt
+    );
+
+    if (enteredHash.length !== auth.passwordHash.length) {
+      return {
+        success: false,
+        message: "Invalid username or password.",
+      };
+    }
+
+    let difference = 0;
+
+    for (let i = 0; i < enteredHash.length; i++) {
+      difference |= enteredHash[i] ^ auth.passwordHash[i];
+    }
+
+    if (difference !== 0) {
+      return {
+        success: false,
+        message: "Invalid username or password.",
+      };
+    }
+
+    return {
+      success: true,
+      role: auth.role,
+      username: auth.username,
+    };
+  } catch (error) {
+    console.error("Offline login verification error:", error);
+
+    return {
+      success: false,
+      message: "Offline login could not be verified.",
+    };
+  }
 };

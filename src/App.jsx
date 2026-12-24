@@ -36,8 +36,10 @@ import VisitForm from "./pages/AgentPage/VisitForm";
 // OFFLINE SYNC
 // ==========================
 
+
 function OfflineSyncRunner() {
   const syncRunning = useRef(false);
+  const hideTimeout = useRef(null);
 
   const [syncStatus, setSyncStatus] = React.useState({
     visible: false,
@@ -50,71 +52,94 @@ function OfflineSyncRunner() {
     status: "syncing",
   });
 
-useEffect(() => {
-  const startSync = async () => {
-    if (!navigator.onLine || syncRunning.current) return;
+  useEffect(() => {
+    const startSync = async () => {
+      if (!navigator.onLine || syncRunning.current) return;
 
-    syncRunning.current = true;
+      // Clear previous hide timer
+      if (hideTimeout.current) {
+        clearTimeout(hideTimeout.current);
+        hideTimeout.current = null;
+      }
 
-    setSyncStatus({
-      visible: true,
-      current: 0,
-      total: 0,
-      downloaded: 0,
-      skipped: 0,
-      failed: 0,
-      title: "Checking for new books...",
-      status: "syncing",
-    });
-
-    try {
-      const result = await syncOfflineBooks((progress) => {
-        setSyncStatus({
-          visible: true,
-          ...progress,
-          status: "syncing",
-        });
-      });
+      syncRunning.current = true;
 
       setSyncStatus({
         visible: true,
-        current: result.total,
-        total: result.total,
-        downloaded: result.downloaded,
-        skipped: result.skipped,
-        failed: result.failed,
-        title: "Synchronization completed",
-        status: "completed",
+        current: 0,
+        total: 0,
+        downloaded: 0,
+        skipped: 0,
+        failed: 0,
+        title: "Checking for new books...",
+        status: "syncing",
       });
-    } catch (error) {
-      console.error("Offline sync error:", error);
 
-      setSyncStatus((previous) => ({
-        ...previous,
-        visible: true,
-        title: error.message || "Synchronization failed",
-        status: "error",
-      }));
-    } finally {
-      syncRunning.current = false;
-    }
-  };
+      try {
+        const result = await syncOfflineBooks((progress) => {
+          setSyncStatus({
+            visible: true,
+            ...progress,
+            status: "syncing",
+          });
+        });
 
-  // App open hone par first sync
-  startSync();
+        // Show completed status
+        setSyncStatus({
+          visible: true,
+          current: result.total,
+          total: result.total,
+          downloaded: result.downloaded,
+          skipped: result.skipped,
+          failed: result.failed,
+          title: "Synchronization completed",
+          status: "completed",
+        });
 
-  // Internet reconnect hone par sync
-  window.addEventListener("online", startSync);
+        // Hide popup after 3 seconds
+        hideTimeout.current = setTimeout(() => {
+          setSyncStatus((previous) => ({
+            ...previous,
+            visible: false,
+          }));
 
-  // Har 5 minute mein new books check
-  const syncInterval = setInterval(startSync, 5 * 60 * 1000);
+          hideTimeout.current = null;
+        }, 3000);
 
-  return () => {
-    window.removeEventListener("online", startSync);
-    clearInterval(syncInterval);
-  };
-}, []);
+      } catch (error) {
+        console.error("Offline sync error:", error);
 
+        setSyncStatus((previous) => ({
+          ...previous,
+          visible: true,
+          title: error.message || "Synchronization failed",
+          status: "error",
+        }));
+
+      } finally {
+        syncRunning.current = false;
+      }
+    };
+
+    // App open hone par first sync
+    startSync();
+
+    // Internet reconnect hone par sync
+    window.addEventListener("online", startSync);
+
+    // Har 1 minute mein new books check
+    const syncInterval = setInterval(startSync, 1 * 60 * 1000);
+
+    return () => {
+      window.removeEventListener("online", startSync);
+      clearInterval(syncInterval);
+
+      if (hideTimeout.current) {
+        clearTimeout(hideTimeout.current);
+        hideTimeout.current = null;
+      }
+    };
+  }, []);
 
   if (!syncStatus.visible) {
     return null;
@@ -167,9 +192,11 @@ useEffect(() => {
           Sync stopped. Please reconnect and try again.
         </p>
       )}
+
     </div>
   );
 }
+
 
 
 // ==========================

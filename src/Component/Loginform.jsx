@@ -7,6 +7,12 @@ import { FcGoogle } from "react-icons/fc";
 import bgimg from "../assets/imges/bgimg.PNG";
 import api from "../config/axios";
 import useApiLoader from "../hook/useApiLoader";
+import {
+  saveOfflineAuth,
+  verifyOfflineAuth,
+} from "../utils/offlineStorage";
+
+
 export default function Login() {
   const navigate = useNavigate();
   const { loading, execute } = useApiLoader();
@@ -31,17 +37,22 @@ export default function Login() {
 
     setError("");
   };
+
   const handleSubmit = async (e) => {
   e.preventDefault();
+
   let newErrors = {};
+
+  const username = data.username.trim();
+  const password = data.password;
 
   const gmailRegex = /^[a-zA-Z0-9._%+-]+@gmail\.com$/;
 
-  if (!gmailRegex.test(data.username)) {
+  if (!gmailRegex.test(username)) {
     newErrors.username = "Enter valid Gmail address";
   }
 
-  if (!data.password) {
+  if (!password) {
     newErrors.password = "Password required";
   }
 
@@ -53,53 +64,103 @@ export default function Login() {
   setErrors({});
   setError("");
 
+  // OFFLINE LOGIN
+  const offlineLogin = async () => {
+    const roles = ["agent", "admin"];
+
+    for (const role of roles) {
+      const result = await verifyOfflineAuth(
+        role,
+        username,
+        password
+      );
+
+      if (result.success) {
+        completeLogin(result.role, username);
+        return true;
+      }
+    }
+
+    setError(
+      "Offline login unavailable or expired. Please connect to internet and login again."
+    );
+
+    return false;
+  };
+
+  // Internet unavailable
+  if (!navigator.onLine) {
+    await offlineLogin();
+    return;
+  }
+
+  // ONLINE LOGIN
   try {
-const response = await execute(() =>
-  api.post("/api/books/login", {
-    username: data.username,
-    password: data.password,
-  })
-);
-
-
-  if (response.data.success) {
-  const userName = data.username.split("@")[0].trim();
-  localStorage.setItem("agentName", userName);
-  localStorage.setItem("isLoggedIn", "true");
-  localStorage.setItem("role", response.data.role);
-  if (response.data.role === "admin") {
-       const adminViews =
-      Number(localStorage.getItem("adminViews")) || 0;
-
-    localStorage.setItem(
-      "adminViews",
-      adminViews + 1
+    const response = await execute(() =>
+      api.post("/api/books/login", {
+        username,
+        password,
+      })
     );
-    navigate("/Dashboard", {
-      replace: true,
-    });
-  }
-  else if (response.data.role === "agent") {
-     const agentViews =
-      Number(localStorage.getItem("viewsagent")) || 0;
 
-    localStorage.setItem(
-      "viewsagent",
-      agentViews + 1
-    );
-    navigate("/AgentDashboard", {
-      replace: true,
-    });
-  }
-}
+    if (response.data.success) {
+      const role = response.data.role;
+
+      // Save offline authorization after successful online login
+      try {
+        await saveOfflineAuth({
+          role,
+          username,
+          password,
+        });
+
+        console.log("Offline authorization saved successfully");
+      } catch (storageError) {
+        console.error(
+          "Offline authorization save failed:",
+          storageError
+        );
+      }
+
+      completeLogin(role, username);
+    }
   } catch (error) {
     console.log("ERROR:", error);
     console.log("RESPONSE:", error.response?.data);
 
+    // Network error: try offline login
+    if (!error.response) {
+      await offlineLogin();
+      return;
+    }
+
     setError(
-      error.response?.data?.message ||
-      "Login Failed"
+      error.response?.data?.message || "Login Failed"
     );
+  }
+};
+
+const completeLogin = (role, username) => {
+  const userName = username.split("@")[0].trim();
+
+  localStorage.setItem("agentName", userName);
+  localStorage.setItem("isLoggedIn", "true");
+  localStorage.setItem("role", role);
+
+  if (role === "admin") {
+    const adminViews =
+      Number(localStorage.getItem("adminViews")) || 0;
+
+    localStorage.setItem("adminViews", adminViews + 1);
+
+    navigate("/Dashboard", { replace: true });
+  } else if (role === "agent") {
+    const agentViews =
+      Number(localStorage.getItem("viewsagent")) || 0;
+
+    localStorage.setItem("viewsagent", agentViews + 1);
+
+    navigate("/AgentDashboard", { replace: true });
   }
 };
  return (

@@ -168,12 +168,22 @@ const Books = () => {
   const [subject, setSubject] = useState("");
 
   // SUBJECT LIST
-  const subjects = [
-    ...new Set(
-      books.map((book) => book.subject).filter(Boolean)
-    ),
-  ];
+ const subjects = [
+  ...new Set(
+    books
+      .filter((book) =>
+        (category === "" ||
+          book.category?.trim().toLowerCase() ===
+            category.trim().toLowerCase()) &&
 
+        (selectedBook === "" ||
+          book.title?.trim().toLowerCase() ===
+            selectedBook.trim().toLowerCase())
+      )
+      .map((book) => book.subject?.trim())
+      .filter(Boolean)
+  ),
+];
   // BOOKS BY CATEGORY
   const booksByCategory = {
     Navbodh: ["Buddy", "Little Lamp"],
@@ -371,19 +381,19 @@ const Books = () => {
           </select>
 
           {/* SUBJECT */}
-          <select
-            value={subject}
-            onChange={(e) => setSubject(e.target.value)}
-            className="border px-4 py-3 rounded-xl"
-          >
-            <option value="">Subject</option>
+     <select
+  value={subject}
+  className="bg-white border border-[#572C10]/30 px-4 py-3 rounded-xl shadow-sm focus:ring-2 focus:ring-[#572C10] outline-none sm:col-span-2 md:col-span-1"
+  onChange={(e) => setSubject(e.target.value)}
+>
+  <option value="">Subject</option>
 
-            {subjects.map((item, index) => (
-              <option key={index} value={item}>
-                {item}
-              </option>
-            ))}
-          </select>
+  {subjects.map((s, i) => (
+    <option key={i} value={s}>
+      {s}
+    </option>
+  ))}
+</select>
 
         </div>
 
