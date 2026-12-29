@@ -167,8 +167,20 @@ const Books = () => {
   const [type, setType] = useState("");
   const [subject, setSubject] = useState("");
 
+
+  const getBookClasses = (book) => {
+  if (Array.isArray(book.classNames) && book.classNames.length > 0) {
+    return book.classNames;
+  }
+
+  if (typeof book.className === "string") {
+    return book.className.split(",").map((c) => c.trim()).filter(Boolean);
+  }
+
+  return [];
+};
   // SUBJECT LIST
- const subjects = [
+const subjects = [
   ...new Set(
     books
       .filter((book) =>
@@ -178,7 +190,18 @@ const Books = () => {
 
         (selectedBook === "" ||
           book.title?.trim().toLowerCase() ===
-            selectedBook.trim().toLowerCase())
+            selectedBook.trim().toLowerCase()) &&
+
+        (className === "" ||
+          getBookClasses(book).some(
+            (c) =>
+              c.trim().toLowerCase() ===
+              className.trim().toLowerCase()
+          )) &&
+
+        (type === "" ||
+          book.type?.trim().toLowerCase() ===
+            type.trim().toLowerCase())
       )
       .map((book) => book.subject?.trim())
       .filter(Boolean)
@@ -261,33 +284,36 @@ const Books = () => {
   }, [execute]);
 
   // ================= SEARCH FILTER =================
-  const handleSearch = () => {
-    const result = books.filter((book) => {
-      return (
-        (category === "" ||
-          book.category?.trim().toLowerCase() ===
-            category.trim().toLowerCase()) &&
+const handleSearch = () => {
+  const result = books.filter((book) => {
+    return (
+      (category === "" ||
+        book.category?.trim().toLowerCase() ===
+          category.trim().toLowerCase()) &&
 
-        (selectedBook === "" ||
-          book.title?.trim().toLowerCase() ===
-            selectedBook.trim().toLowerCase()) &&
+      (selectedBook === "" ||
+        book.title?.trim().toLowerCase() ===
+          selectedBook.trim().toLowerCase()) &&
 
-        (className === "" ||
-          book.className?.trim().toLowerCase() ===
-            className.trim().toLowerCase()) &&
+      (className === "" ||
+        getBookClasses(book).some(
+          (c) =>
+            c.trim().toLowerCase() ===
+            className.trim().toLowerCase()
+        )) &&
 
-        (type === "" ||
-          book.type?.trim().toLowerCase() ===
-            type.trim().toLowerCase()) &&
+      (type === "" ||
+        book.type?.trim().toLowerCase() ===
+          type.trim().toLowerCase()) &&
 
-        (subject === "" ||
-          book.subject?.trim().toLowerCase() ===
-            subject.trim().toLowerCase())
-      );
-    });
+      (subject === "" ||
+        book.subject?.trim().toLowerCase() ===
+          subject.trim().toLowerCase())
+    );
+  });
 
-    setFilteredBooks(result);
-  };
+  setFilteredBooks(result);
+};
 
   // ================= RESET FILTERS =================
   const handleReset = () => {

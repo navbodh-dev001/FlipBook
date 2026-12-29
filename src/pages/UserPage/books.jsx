@@ -279,6 +279,7 @@ const handleUpdate = async () => {
     formData.append("category", editBook.category);
     formData.append("className", editBook.className);
     formData.append("subject", editBook.subject);
+    formData.append("class",editBook.subject );
     formData.append("type", editBook.type);
 
   if (newPdf) {
@@ -397,22 +398,24 @@ useEffect(() => {
   fetchBooks();
 }, []);
 
+
 const availableSubjects = [
   ...new Set(
     books
       .filter((book) =>
         (category === "" ||
-          book.category?.trim().toLowerCase() ===
-            category.trim().toLowerCase()) &&
+          book.category?.trim().toLowerCase() === category.trim().toLowerCase()) &&
+
         (selectedBook === "" ||
-          book.title?.trim().toLowerCase() ===
-            selectedBook.trim().toLowerCase()) &&
+          book.title?.trim().toLowerCase() === selectedBook.trim().toLowerCase()) &&
+
         (className === "" ||
-          book.className?.trim().toLowerCase() ===
-            className.trim().toLowerCase()) &&
+          getBookClasses(book).some(
+            (c) => c.trim().toLowerCase() === className.trim().toLowerCase()
+          )) &&
+
         (type === "" ||
-          book.type?.trim().toLowerCase() ===
-            type.trim().toLowerCase())
+          book.type?.trim().toLowerCase() === type.trim().toLowerCase())
       )
       .map((book) => book.subject?.trim())
       .filter(Boolean)
@@ -569,13 +572,13 @@ const availableSubjects = [
       </select>
 
       {/* SUBJECT */}
-    <select
+   <select
   value={subject}
   className="bg-white border border-[#572C10]/30 px-4 py-3 rounded-xl shadow-sm focus:ring-2 focus:ring-[#572C10] outline-none sm:col-span-2 md:col-span-1"
   onChange={(e) => setSubject(e.target.value)}
 >
   <option value="">Subject</option>
-  {subjects.map((s, i) => (
+  {availableSubjects.map((s, i) => (
     <option key={i} value={s}>
       {s}
     </option>
@@ -890,6 +893,20 @@ const availableSubjects = [
   }
   className="w-full border rounded-xl p-3 focus:ring-2 focus:ring-blue-400 outline-none"
 />
+
+<input
+  type="text"
+  placeholder="Enter Class (e.g. Nursery, Class 1)"
+  value={editBook.className || ""}
+  onChange={(e) =>
+    setEditBook({
+      ...editBook,
+      className: e.target.value,
+    })
+  }
+  className="w-full border rounded-xl p-3"
+/>
+
 
           <input
   type="file"
