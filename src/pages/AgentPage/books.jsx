@@ -42,6 +42,7 @@ function PdfCover({ bookId, title }) {
             ),
           });
 
+
           const pdf = await loadingTask.promise;
 
           if (cancelled) return;

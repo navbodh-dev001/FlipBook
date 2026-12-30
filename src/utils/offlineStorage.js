@@ -1,6 +1,6 @@
 
 const DB_NAME = "FlipBookOfflineDB";
-const DB_VERSION = 4;
+const DB_VERSION = 4                                                                                                                     ;
 
 const BOOKS_STORE = "books";
 const CATALOG_STORE = "catalog";
@@ -37,9 +37,7 @@ const openDB = () => {
   });
 };
 
-// ===============================
-// PASSWORD HASH USING WEB CRYPTO
-// ===============================
+   
 const derivePasswordHash = async (password, salt) => {
   if (!window.crypto?.subtle) {
     throw new Error("Secure browser connection required for offline login.");

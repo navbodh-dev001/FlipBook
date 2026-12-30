@@ -1,5 +1,6 @@
+
 import express from "express";
-import uploadImage from "../middleware/uploadImage.js";
+import uploadVisitImage from "../middleware/uploadVisitImage.js";
 
 import {
   createVisit,
@@ -11,23 +12,23 @@ import {
 
 const router = express.Router();
 
-// CREATE
+// CREATE VISIT - SELFIE IMAGE
 router.post(
   "/create",
-  uploadImage.single("photo"),
+  uploadVisitImage.single("photo"),
   createVisit
 );
 
-// GET ALL
+// GET ALL VISITS
 router.get("/", getVisits);
 
-// GET SINGLE
+// GET SINGLE VISIT
 router.get("/:id", getVisitById);
 
-// UPDATE
+// UPDATE VISIT
 router.put("/:id", updateVisit);
 
-// DELETE
+// DELETE VISIT
 router.delete("/:id", deleteVisit);
 
 export default router;

@@ -80,6 +80,9 @@ export const login = async (req, res) => {
       });
     }
 
+    const normalizedEmail = username.trim().toLowerCase();
+
+
     // Admin Login
     const user = await User.findOne({ username });
 
